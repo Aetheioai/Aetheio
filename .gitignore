@@ -1,0 +1,85 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Production & Build outputs
+dist/
+dist-electron/
+src-tauri/target/
+build/
+coverage/
+.firebase/
+
+# AI Coding Agent & scratch tools
+.zcode/
+.freebuff/
+.workbuddy-ai/
+.agents/
+.perch/
+.agent-harness/
+.claude/
+.cursor/
+.gemini/
+.qoder/
+/AGENTS.md
+/CLAUDE.md
+/skills-lock.json
+deepseek_html_*.html
+designskill.md
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Internal docs & design notes
+/docs/
+/design.md
+/AGENT_HARNESS.md
+
+# Python environments
+.venv/
+venv/
+ENV/
+__pycache__/
+*.pyc
+resources/python-packages/
+
+# Environment & Secrets
+.env*
+!.env.example
+serviceAccountKey.json
+*firebase-adminsdk*.json
+*.pem
+
+# Packages, Installers & Binary releases
+*.apk
+*.aab
+*.exe
+*.dmg
+*.zip
+!public/downloads/aetheio-app.zip
+*.tar.gz
+
+# Operating System & IDE leftovers
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+
+# Temporary diagnostics & test outputs
+diagnostic-*.html
+temp/
+tmp/
+
+# local dev server logs
+dev-server*.log
+/freebuff-sites-build/

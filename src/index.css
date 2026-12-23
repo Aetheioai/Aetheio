@@ -1,0 +1,1711 @@
+@import "tailwindcss";
+@source "./**/*.{html,js,ts,jsx,tsx}";
+@source "../index.html";
+
+/* ============================================================
+   MOTION IS UNCONDITIONAL.
+   Every device, every viewport animates. There is no animation
+   kill-switch and no desktop/touch gate: the old `html.motion-off`
+   class (and the touch-only media query before it) is gone, so
+   phones, tablets and desktops all run the full motion layer.
+   Device tier still trims *compositor cost* (blur, heavy shadows)
+   but never suppresses animation.
+   ============================================================ */
+
+/* Configure Tailwind v4 to use class-based dark mode instead of media/system queries */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Settings switch — shared by General and Context management.
+   Markup contract: <input class="peer ..."> immediately followed by .ms-switch. */
+.ms-switch {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 44px;
+  height: 24px;
+  border-radius: 9999px;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+}
+.ms-switch::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  margin-top: -9px;
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #9ca3af;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+}
+.peer:checked + .ms-switch {
+  background: var(--color-brand-primary);
+  border-color: transparent;
+}
+.peer:checked + .ms-switch::after {
+  transform: translateX(20px);
+  background: #fff;
+}
+.peer:focus-visible + .ms-switch {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 2px;
+}
+
+/* Global keyboard focus ring — adds a branded ring only where a component
+   hasn't defined its own focus treatment.
+
+   MUST stay inside @layer base. Unlayered rules beat EVERY layered rule in
+   the cascade regardless of specificity, so an unlayered version of this
+   rule would override Tailwind's `outline-none` utilities even with the
+   zero-specificity :where() wrapper — drawing a ring around components that
+   had deliberately opted out (e.g. the chat composer textarea). Inside
+   @layer base, utilities win and each component keeps its own choice. */
+@layer base {
+  :where(a, button, input, textarea, select, summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--color-brand-primary);
+    outline-offset: 2px;
+  }
+}
+
+
+/* Fix: Hind Siliguri has a malformed glyph for Bengali Digit One (১ / U+09E7)
+   in weights 400, 500, and 600. Override just that character to use
+   Noto Sans Bengali so the primary font remains unchanged everywhere else. */
+@font-face {
+  font-family: 'Hind Siliguri';
+  src: url(https://fonts.gstatic.com/s/notosansbengali/v33/Cn-SJsCGWQxOjaGwMQ6fIiMywrNJIky6nvd8BjzVMvJx2mcSPVFpVEqE-6KmsolLudA.ttf) format('truetype');
+  unicode-range: U+09E7;
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Hind Siliguri';
+  src: url(https://fonts.gstatic.com/s/notosansbengali/v33/Cn-SJsCGWQxOjaGwMQ6fIiMywrNJIky6nvd8BjzVMvJx2mcSPVFpVEqE-6KmsrtLudA.ttf) format('truetype');
+  unicode-range: U+09E7;
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Hind Siliguri';
+  src: url(https://fonts.gstatic.com/s/notosansbengali/v33/Cn-SJsCGWQxOjaGwMQ6fIiMywrNJIky6nvd8BjzVMvJx2mcSPVFpVEqE-6KmsldMudA.ttf) format('truetype');
+  unicode-range: U+09E7;
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* CSS variables defined outside @layer for maximum browser compatibility.
+   @layer is not supported in some older mobile WebViews; variables inside
+   @layer would be dropped entirely, causing a black screen on mobile. */
+:root {
+  color-scheme: light;
+  /* Aetheio default light */
+  --color-brand-primary: #2F75C3;
+  --color-brand-hover: #2561A4;
+
+  --color-bg-primary: #FFFFFF;
+  --color-bg-secondary: #F7F7F8;
+  --color-bg-sidebar: #F5F5F7;
+  --color-bg-hover: #EFEFF1;
+  --color-bg-elevated: #F7F7F8;
+  --color-bg-muted: #F7F7F8;
+
+  --color-text-primary: #0A0A0C;
+  --color-text-secondary: #52525B;
+  --color-text-tertiary: #71717A;
+  --color-text-main: #0A0A0C;
+
+  --ink: var(--color-text-primary);
+
+  --color-border: #E4E4E7;
+  --color-border-subtle: #EDEDEF;
+  --color-border-strong: #D4D4D8;
+
+  --color-accent: #2F75C3;
+  --color-on-accent: #FFFFFF;
+
+  --z-sticky: 200;
+  --z-toast: 600;
+  --z-max: 9999;
+
+  --code-bg: #FAFBFD;
+  --code-header-bg: #F2F5FA;
+  --code-header-border: #E1E6EF;
+  --code-text: #111827;
+  --code-comment: #7C8798;
+  --code-string: #0D9488;
+  --code-keyword: #4F46E5;
+  --code-function: #2563EB;
+  --code-number: #D97706;
+  --code-type: #7C3AED;
+  --code-border: #E1E6EF;
+
+  --ui-font-size: 16px;
+  --code-font-size: 14px;
+
+  background-color: #FFFFFF;
+}
+
+.dark {
+  color-scheme: dark;
+  /* Aetheio default dark */
+  --color-brand-primary: #2F71E3;
+  --color-brand-hover: #4B85EA;
+
+  --color-bg-primary: #070708;
+  --color-bg-secondary: #131316;
+  --color-bg-sidebar: #0C0C0E;
+  --color-bg-hover: #1D1D22;
+  --color-bg-elevated: #131316;
+  --color-bg-muted: #131316;
+
+  --color-text-primary: #FFFFFF;
+  --color-text-secondary: #A1A1AA;
+  --color-text-tertiary: #71717A;
+  --color-text-main: #FFFFFF;
+
+  --ink: var(--color-text-primary);
+
+  --color-border: #242429;
+  --color-border-subtle: #1A1A1F;
+  --color-border-strong: #34343B;
+
+  --color-accent: #2F71E3;
+  --color-on-accent: #FFFFFF;
+
+  --code-bg: #070708;
+  --code-header-bg: #131316;
+  --code-header-border: #242429;
+  --code-text: #FFFFFF;
+  --code-comment: #71717A;
+  --code-string: #34D399;
+  --code-keyword: #818CF8;
+  --code-function: #2F71E3;
+  --code-number: #FBBF24;
+  --code-type: #C084FC;
+  --code-border: #242429;
+
+  background-color: #070708;
+}
+
+html {
+  /* Fallback background in case CSS variables are not supported */
+  background-color: #FAFBFD;
+  /* 100dvh fallback: 100vh for browsers that don't support dvh */
+  height: 100%;
+}
+
+html.dark {
+  background-color: #0B0F17;
+}
+
+@layer utilities {
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+:root {
+  /* ChatGPT sets its interface in Söhne (Klim Type Foundry) and now OpenAI Sans
+     across its surfaces. Both are licensed brand faces that cannot be bundled
+     or linked from a CDN, so they are requested FIRST and used verbatim when a
+     user happens to have them installed locally — otherwise the stack lands on
+     Inter, the closest free equivalent (same grotesque skeleton, similar
+     x-height, warm at small sizes) that the app already loads. */
+  --font-sans: "Inter Tight", "Inter", "Noto Sans Bengali", "Hind Siliguri", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  -webkit-touch-callout: none;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-main);
+  font-size: 14px;
+  touch-action: pan-x pan-y;
+}
+
+@media print {
+  body {
+    display: none !important;
+  }
+}
+
+/* Sleek, Luxury Scrollbar (no layout shift when scrollbar appears) */
+.custom-scrollbar {
+  -webkit-overflow-scrolling: touch;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.overflow-y-auto:not(.no-scrollbar) {
+  scrollbar-gutter: stable;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 4px; /* Ultra-thin sleek profile */
+  height: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--color-border-strong);
+  border-radius: 10px;
+}
+
+.custom-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: var(--color-text-tertiary);
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-accent); /* Lights up beautifully on direct interaction */
+}
+
+/* Hide scrollbars while preserving scrolling */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;  /* Firefox */
+}
+
+/* Markdown and Layout Fixes */
+.prose {
+  max-width: 100%;
+}
+
+.markdown-body {
+  font-family: var(--font-sans);
+  color: var(--color-text-main);
+  /* A long URL or inline token wraps instead of widening the bubble (and the
+     whole page) on a narrow screen. Fenced code is unaffected: overflow-wrap
+     never applies where white-space forbids wrapping. */
+  overflow-wrap: break-word;
+}
+
+/* Element typography belongs to the components map (src/components/markdown/
+   Components.tsx): heading scale, paragraph rhythm, list markers, inline code
+   and callouts. Only rules that cannot live there stay in this file — anything
+   declared here is unlayered, so it would silently win over every Tailwind
+   utility the renderers set, which is how the heading scale drifted out of
+   sync with the map in the first place. */
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3 {
+  text-wrap: balance;
+}
+
+.markdown-body h1 + h2,
+.markdown-body h2 + h3,
+.markdown-body h3 + h4 {
+  margin-top: 0.35rem;
+}
+
+.markdown-body p {
+  text-wrap: pretty;
+}
+
+.markdown-body strong, .markdown-body b {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  letter-spacing: -0.01em;
+}
+
+.markdown-body li > ul,
+.markdown-body li > ol {
+  margin-top: 0.2rem;
+  margin-bottom: 0.2rem;
+}
+
+.markdown-body li::marker {
+  color: var(--color-text-tertiary);
+}
+
+/* A list item may hold several paragraphs. Keep them apart — the old
+   `display: inline` reset ran them together into one line — but tighter than
+   a top-level paragraph. The last one is already `last:mb-0`. */
+.markdown-body li > p {
+  margin-bottom: 0.35rem;
+}
+
+/* Narrow screens wrap table cells instead of forcing a scrollbar. */
+@media (max-width: 640px) {
+  .markdown-body table {
+    table-layout: auto;
+    word-break: break-word;
+  }
+  .markdown-body th,
+  .markdown-body td {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* KaTeX specific styles. Display math is centered by KaTeX; the chat
+   container only owns spacing and overflow. */
+.markdown-body .katex-display {
+  margin: 0.9em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+
+.markdown-body .katex {
+  font-size: 1.1em;
+  max-width: 100%;
+  vertical-align: middle;
+  display: inline-block;
+  overflow: visible;
+}
+
+.markdown-body .katex::-webkit-scrollbar {
+  display: none;
+}
+
+.markdown-body sub,
+.markdown-body sup {
+  font-size: 0.75em;
+  line-height: 0;
+}
+
+.markdown-body sub {
+  vertical-align: sub;
+}
+
+.markdown-body sup {
+  vertical-align: super;
+}
+
+/* ============================================================
+   Enhanced math & table typography (MathRenderers.tsx, DataTable.tsx)
+   Minimal chrome: zero boxes, hairline precision, light & dark aware.
+   ============================================================ */
+
+/* Subtle hairline under table headers without cell borders. */
+.md-table-head {
+  box-shadow: inset 0 -1px 0 var(--color-border-subtle);
+}
+
+/* Inline math: effortless baseline alignment with whisper-soft hover tint. */
+.markdown-body .math-inline,
+.math-inline {
+  display: inline;
+  padding: 0.04em 0.2em;
+  border-radius: 5px;
+  cursor: zoom-in;
+  transition: background-color 140ms ease;
+}
+.markdown-body .math-inline:hover,
+.math-inline:hover {
+  background-color: var(--color-bg-hover, rgba(128, 128, 128, 0.08));
+}
+.math-inline:focus-visible {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 1px;
+}
+.math-inline .katex {
+  font-size: 1.03em;
+}
+
+/* Quiet fallback when an inline expression cannot be parsed by KaTeX. */
+.math-inline-error {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-secondary);
+  border-radius: 5px;
+  padding: 0.06em 0.35em;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Display math sits open in the reading flow, centered, with zero borders or cards.
+   The inner wrapper is max-content so wide equations scroll cleanly without clipping. */
+.math-block {
+  position: relative;
+  margin: 0.95rem 0;
+  padding: 0.45rem 0.5rem;
+  border-radius: 10px;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
+  cursor: zoom-in;
+  user-select: text;
+  transition: background-color 160ms ease;
+}
+.math-block-inner {
+  width: max-content;
+  min-width: 100%;
+  margin: 0 auto;
+  text-align: center;
+}
+.math-block:hover {
+  background-color: color-mix(in srgb, var(--color-bg-secondary) 55%, transparent);
+}
+.math-block:focus-visible {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 3px;
+}
+.math-block .katex-display {
+  margin: 0.15em 0;
+  font-size: 1.06em;
+}
+.math-block .katex-display > .katex {
+  display: block;
+  text-align: center;
+}
+.math-block .katex {
+  font-size: 1.06em;
+}
+
+.math-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--color-bg-elevated);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+.math-action-btn:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+.math-action-btn:active {
+  transform: scale(0.95);
+}
+.math-action-btn.copied {
+  color: #10b981;
+}
+
+/* Zoom overlay modal for inspecting large display equations. */
+.math-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(8px);
+}
+.math-zoom-wrapper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: min(94vw, 1100px);
+  width: 100%;
+}
+.math-zoom-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+  z-index: 10;
+}
+.math-zoom-card {
+  position: relative;
+  width: 100%;
+  max-height: 82vh;
+  overflow-x: auto;
+  overflow-y: auto;
+  padding: 2.25rem 2rem;
+  border-radius: 18px;
+  background: var(--color-bg-primary);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+  text-align: center;
+}
+.dark .math-zoom-card {
+  background: #161616;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+.math-zoom-card .math-zoom-math .katex-display {
+  font-size: 1.5em;
+  margin: 0.5em 0;
+}
+.math-zoom-close-btn,
+.math-zoom-actions .math-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(28, 28, 30, 0.88);
+  color: #cbd5e1;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+.math-zoom-close-btn:hover,
+.math-zoom-actions .math-action-btn:hover {
+  color: #ffffff;
+  background: rgba(48, 48, 52, 0.95);
+}
+.math-zoom-close-btn:active,
+.math-zoom-actions .math-action-btn:active {
+  transform: scale(0.95);
+}
+.math-zoom-actions .math-action-btn.copied {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+/* Quiet fallback when a display expression cannot be parsed by KaTeX. */
+.math-error-chip {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  color: var(--color-text-secondary);
+  text-align: left;
+  background: var(--color-bg-secondary);
+  border-radius: 8px;
+  padding: 0.65em 0.9em;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+
+/* `shimmer` (indeterminate navigation bar sweep) is defined in the
+   "UI MOTION PRIMITIVES" section below. */
+
+
+/* Mobile-First Performance & Touch Optimization (Phone Viewports < 768px & Touch Devices) */
+@media (max-width: 767px), (pointer: coarse) {
+  /* 1. Touch Optimization & Gesture Handling */
+  button, a, input, textarea, select, [role="button"], label {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    /* Kill the 300ms legacy tap delay + double-tap zoom on interactive elements */
+  }
+
+  /* Text inputs must stay zoom-proof: font-size >= 16px prevents iOS Safari
+     from auto-zooming the viewport when the keyboard opens. Desktop sizes
+     below are untouched. */
+  input[type="text"],
+  input[type="search"],
+  input[type="email"],
+  input[type="password"],
+  input[type="number"],
+  input[type="url"],
+  input[type="tel"],
+  textarea:not(.text-sm),
+  select {
+    font-size: 16px !important;
+  }
+
+  /* 2. Kinetic & Fluid Momentum Scrolling */
+  .overflow-y-auto, .overflow-x-auto, [class*="custom-scrollbar"] {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+
+  /* Overscroll glow/bounce on the app shell itself feels like a browser,
+     not an app — contain it everywhere. */
+  body {
+    overscroll-behavior-y: none;
+    position: fixed;
+    inset: 0;
+    width: 100%;
+  }
+
+  /* 3. Simplify heavy box shadows on mobile GPUs */
+  .shadow-2xl, .shadow-xl {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08) !important;
+  }
+
+  /* 4. Strict Horizontal Scroll Prevention & Viewport Resilience */
+  html, body, #root {
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
+    height: 100%;
+    height: 100dvh;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* ── Native-app press feedback (all viewports, touch only) ───────────
+   Scale-down on :active is a state change, not an animation (duration is
+   zeroed globally), so the feedback is instant. */
+@media (pointer: coarse) {
+  button:active:not(:disabled),
+  [role="button"]:active:not([aria-disabled="true"]),
+  a:active {
+    transform: scale(0.97);
+    transition-duration: 80ms;
+  }
+  /* Element-level opt-out for drag surfaces and sliders. */
+  [data-no-press-scale]:active {
+    transform: none;
+  }
+}
+
+/* Horizontal scroll wrapper for wide content on mobile */
+.touch-scroll-x {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+}
+
+
+/* ============================================================
+   Buttery light ⇄ dark theme cross-fade (functional feedback —
+   exempt from the global animation kill-switch via specificity).
+   PRIMARY — View Transitions API: the browser crossfades two
+   COMPOSITED snapshots of the whole viewport on the GPU.
+   ============================================================ */
+@media all {
+  /* Primary path: composited whole-viewport crossfade. `:root:root` bumps
+     specificity so the mobile/touch "0.001ms animations" kill-rule can't
+     silently disable it on phones. */
+  :root:root::view-transition-old(root),
+  :root:root::view-transition-new(root) {
+    animation-duration: 350ms !important;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+}
+
+/* ============================================================
+   NEW-CHAT CROSSFADE
+   Active only while a new chat starts (`html.chat-canvas-transition`, see
+   App.startNewChat). Only the conversation canvas is captured; the sidebar,
+   header and composer stay frozen in the root snapshot, so the swap reads as
+   the conversation dissolving into the empty state instead of the whole
+   screen flashing. Reduced motion keeps the fade and drops the movement.
+   ============================================================ */
+html.chat-canvas-transition .chat-canvas {
+  view-transition-name: chat-canvas;
+}
+html.chat-canvas-transition::view-transition-old(root),
+html.chat-canvas-transition::view-transition-new(root) {
+  animation: none;
+}
+html.chat-canvas-transition::view-transition-old(chat-canvas) {
+  animation: chat-canvas-out 150ms ease-out both;
+}
+html.chat-canvas-transition::view-transition-new(chat-canvas) {
+  animation: chat-canvas-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes chat-canvas-out {
+  to { opacity: 0; transform: translateY(-6px); }
+}
+@keyframes chat-canvas-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.chat-canvas-transition::view-transition-old(chat-canvas) {
+    animation: fade-out 150ms ease both;
+  }
+  html.chat-canvas-transition::view-transition-new(chat-canvas) {
+    animation: fade-in 200ms ease both;
+  }
+}
+
+/* ============================================================
+   Markdown text rendering polish
+   Modern, GPU-free typography upgrades: ragged-right becomes
+   optically even, headings avoid lonely last words, and long
+   URLs wrap safely.
+   ============================================================ */
+.markdown-body {
+  overflow-wrap: break-word;
+}
+.markdown-body p {
+  text-wrap: pretty;
+}
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  text-wrap: balance;
+}
+/* ============================================================
+   LOW-END DEVICE TIER OVERRIDES
+   Activated by the boot script in index.html which adds `dev-tier-low`
+   to <html> on devices with ≤2 cores / ≤2 GB RAM / reduced motion.
+   Applied before first paint, so there is never a janky frame.
+
+   Rationale (measured mobile WebView bottlenecks):
+   • backdrop-filter blur is the single most expensive compositor op
+     on low-end GPUs — every blur is a full-layer Gaussian pass each
+     frame. Replaced with a solid translucent fill.
+   • infinite pulse/ping/shimmer keyframes invalidate paint every
+     frame forever, burning battery and frame budget even at idle.
+   • `box-shadow` on large surfaces forces expensive layer
+     rasterization; heavy multi-layer shadows are flattened.
+   ============================================================ */
+html.dev-tier-low,
+html.dev-tier-low * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Solid fallback fill where blur previously provided contrast */
+html.dev-tier-low .backdrop-blur-xs,
+html.dev-tier-low .backdrop-blur-sm,
+html.dev-tier-low .backdrop-blur-md,
+html.dev-tier-low .backdrop-blur-lg,
+html.dev-tier-low .backdrop-blur-xl,
+html.dev-tier-low .backdrop-blur-2xl {
+  background-color: color-mix(in srgb, var(--color-bg-elevated, #ffffff) 88%, transparent);
+}
+html.dev-tier-low .bg-black\/60,
+html.dev-tier-low .bg-black\/75,
+html.dev-tier-low .bg-black\/85 {
+  background-color: rgba(0, 0, 0, 0.72);
+}
+
+/* Kill infinite decorative keyframes — they repaint every frame at 60fps
+   for zero informational value. Status spinners (spinner/rotate) are kept. */
+html.dev-tier-low .animate-pulse,
+html.dev-tier-low .animate-ping,
+html.dev-tier-low .animate-bounce,
+html.dev-tier-low .gen-progress,
+html.dev-tier-low .gen-bar,
+html.dev-tier-low .gen-breathe,
+html.dev-tier-low .gen-draw,
+html.dev-tier-low .gen-sheen {
+  animation: none !important;
+}
+html.dev-tier-low .animate-pulse,
+html.dev-tier-low .animate-ping {
+  opacity: 0.55;
+}
+
+/* Skip the expensive multi-layer elevation shadows */
+html.dev-tier-low .shadow-2xl,
+html.dev-tier-low .shadow-xl {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18) !important;
+}
+
+/* ============================================================
+   UI MOTION PRIMITIVES — RESTORED
+   ------------------------------------------------------------
+   HISTORY (why this block exists again): the mobile perf pass in
+   c6bc228 installed a GLOBAL animation kill-switch AND deleted every
+   keyframe and transition that switch made unreachable. A later
+   commit narrowed the switch to touch devices and re-added a desktop
+   motion layer, but the deleted primitives were never restored — so
+   CSS-keyframed motion has been missing on desktop ever since, and
+   the inline `animation:` styles in LoadingState / ChatMessage were
+   pointing at keyframes that existed nowhere in the bundle.
+
+    These are deliberate status and entrance animations, written
+    unconditionally so every device and viewport gets them. There is no
+    kill-switch: the old `html.motion-off` class and the touch-only
+    `(hover: none)` media query were removed along with the desktop-only
+    Animations setting.
+   Class rules live in @layer components so a Tailwind utility can
+   still override any of them (utilities always beat components).
+   ============================================================ */
+@media all {
+
+  @keyframes pop-in {
+    0%   { opacity: 0; transform: scale(0.92) translateY(2px); }
+    100% { opacity: 1; transform: scale(1) translateY(0); }
+  }
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+
+  @keyframes fade-up {
+    0%   { opacity: 0; transform: translateY(6px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Indeterminate navigation bar sweep. */
+  @keyframes shimmer {
+    0%   { left: -40%; }
+    100% { left: 100%; }
+  }
+
+  /* ── Generating skeletons ──────────────────────────────────────
+     Shared wait screen for diagrams / charts / flashcards / quizzes
+     (ui/GeneratingCard.tsx). Silhouettes only — each element keeps
+     its baked-in end state, so freezing the animation leaves a clean
+     dim card rather than a collapsed layout. */
+  @keyframes gen-progress {
+    0%   { transform: translateX(-110%); }
+    100% { transform: translateX(410%); }
+  }
+  @keyframes gen-breathe {
+    0%, 100% { opacity: 0.45; }
+    50%      { opacity: 1; }
+  }
+  @keyframes gen-bar {
+    0%, 100% { transform: scaleY(0.38); opacity: 0.6; }
+    45%      { transform: scaleY(1); opacity: 1; }
+  }
+  @keyframes gen-draw {
+    0%   { stroke-dashoffset: 240; opacity: 0.35; }
+    55%  { stroke-dashoffset: 0; opacity: 1; }
+    100% { stroke-dashoffset: 0; opacity: 0.35; }
+  }
+  @keyframes gen-sheen {
+    0%   { transform: translateX(-65%); }
+    62%  { transform: translateX(65%); }
+    100% { transform: translateX(65%); }
+  }
+
+  /* Settings-switch knob pop on activation. */
+  @keyframes ms-switch-pop {
+    0%   { scale: 0.8; }
+    100% { scale: 1; }
+  }
+
+  /* ── Exit keyframes ───────────────────────────────────────────
+     CSS animations run forwards only, so every exit below is the
+     mirror of its entrance. Pair them with useCssPresence(), which
+     holds the node in the DOM for the duration so the exit is visible.
+     Transform/opacity only — nothing here triggers layout or paint. */
+  @keyframes fade-out {
+    from { opacity: 1; }
+    to   { opacity: 0; }
+  }
+
+  @keyframes drop-out {
+    0%   { opacity: 1; transform: translateY(0); }
+    100% { opacity: 0; transform: translateY(-8px); }
+  }
+
+  @keyframes sheet-out {
+    from { transform: translateY(0); }
+    to   { transform: translateY(100%); }
+  }
+
+  /* ── Entrance keyframes not covered above ───────────────────── */
+  @keyframes rise-in {
+    0%   { opacity: 0; transform: translateY(8px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes sheet-in {
+    from { transform: translateY(100%); }
+    to   { transform: translateY(0); }
+  }
+
+  /* Side panels that dock in from the right. */
+  @keyframes slide-in-right {
+    0%   { opacity: 0; transform: translateX(12px); }
+    100% { opacity: 1; transform: translateX(0); }
+  }
+
+  @keyframes slide-out-right {
+    0%   { opacity: 1; transform: translateX(0); }
+    100% { opacity: 0; transform: translateX(12px); }
+  }
+
+  @keyframes tab-panel-in {
+    0%   { opacity: 0; transform: translateY(4px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Panels that grow from their anchored corner (popovers, menus). */
+  @keyframes scale-in-origin {
+    0%   { opacity: 0; transform: scale(0.96) translateY(-4px); }
+    100% { opacity: 1; transform: scale(1) translateY(0); }
+  }
+
+  @keyframes scale-out-origin {
+    0%   { opacity: 1; transform: scale(1) translateY(0); }
+    100% { opacity: 0; transform: scale(0.96) translateY(-4px); }
+  }
+
+  /* New-message row: same rise as aetheio-msg-in but reused by lists that
+     mount incrementally (suggestions, attachments, session rows). */
+  @keyframes streaming-caret {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0; }
+  }
+  @keyframes token-in {
+    from { opacity: 0; filter: blur(6px); transform: translateY(3px); }
+    to   { opacity: 1; filter: blur(0);   transform: translateY(0); }
+  }
+
+  @keyframes list-item-in {
+    0%   { opacity: 0; transform: translateY(4px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Globe front/back meridian sweep — see SpinningGlobe.tsx. Two meridians
+     a quarter turn apart read as a real rotation; a flat `rotate` would
+     sweep the whole glyph like a dial, which is why width (not angle) is
+     animated. Never a hard 0: a sub-pixel width keeps the stroke crisp. */
+  @keyframes globe-meridian-sweep {
+    0%   { transform: scaleX(0.94); }
+    50%  { transform: scaleX(0.06); }
+    100% { transform: scaleX(0.94); }
+  }
+
+  /* The reasoning trail's live header label (ThoughtProcess.tsx). A travelling
+     highlight over the status text is the only thing that says "still
+     working" when no tool row is on screen. */
+  @keyframes thinking-shimmer {
+    0%   { background-position: 180% 0; }
+    100% { background-position: -180% 0; }
+  }
+
+  /* Custom SVG tool & thinking motion keyframes (ToolMotionIcons.tsx). */
+  @keyframes tm-think-arc {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+  @keyframes tm-dot-1 {
+    0%, 42%, 94%, 100% { transform: translate(0px, 0px); }
+    10%  { transform: translate(0px, -5px); }
+    20%  { transform: translate(0px, 0px); }
+    55%  { transform: translate(6.5px, -6.5px); }
+    68%  { transform: translate(13px, 0px); }
+    81%  { transform: translate(6.5px, 2.5px); }
+  }
+  @keyframes tm-dot-2 {
+    0%, 10%, 42%, 94%, 100% { transform: translate(0px, 0px); }
+    20%  { transform: translate(0px, -5px); }
+    30%  { transform: translate(0px, 0px); }
+    55%  { transform: translate(0px, 1.5px); }
+    68%  { transform: translate(0px, -5.5px); }
+    81%  { transform: translate(0px, 1.5px); }
+  }
+  @keyframes tm-dot-3 {
+    0%, 20%, 42%, 94%, 100% { transform: translate(0px, 0px); }
+    30%  { transform: translate(0px, -5px); }
+    40%  { transform: translate(0px, 0px); }
+    55%  { transform: translate(-6.5px, 2.5px); }
+    68%  { transform: translate(-13px, 0px); }
+    81%  { transform: translate(-6.5px, -6.5px); }
+  }
+  @keyframes tm-fetch-drop {
+    0%   { transform: translateY(-2px); opacity: 0.4; }
+    50%  { transform: translateY(1px); opacity: 1; }
+    100% { transform: translateY(-2px); opacity: 0.4; }
+  }
+  @keyframes tm-lens-pulse {
+    0%, 100% { transform: scale(0.88); opacity: 0.6; }
+    50%      { transform: scale(1.08); opacity: 1; }
+  }
+  @keyframes tm-code-slash {
+    0%, 100% { opacity: 0.45; }
+    50%      { opacity: 1; }
+  }
+  @keyframes tm-cursor-blink {
+    0%, 42%, 100% { opacity: 1; }
+    55%, 88%      { opacity: 0.2; }
+  }
+  @keyframes tm-scan-beam {
+    0%   { transform: translateY(0px); opacity: 0.25; }
+    20%  { opacity: 0.95; }
+    80%  { opacity: 0.95; }
+    100% { transform: translateY(8.5px); opacity: 0.25; }
+  }
+  @keyframes tm-ink-line {
+    0%   { stroke-dashoffset: 16; opacity: 0.4; }
+    65%  { stroke-dashoffset: 0; opacity: 1; }
+    100% { stroke-dashoffset: 0; opacity: 0.4; }
+  }
+  @keyframes tm-wave {
+    0%, 100% { opacity: 0.35; }
+    45%      { opacity: 1; }
+  }
+  @keyframes tm-clock-sweep {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(-360deg); }
+  }
+  @keyframes tm-ecg-trace {
+    0%   { stroke-dashoffset: 40; opacity: 0.4; }
+    65%  { stroke-dashoffset: 0; opacity: 1; }
+    100% { stroke-dashoffset: -40; opacity: 0.4; }
+  }
+
+  @layer components {
+    /* Entrance utilities — plain CSS, no framer-motion needed. */
+    .pop-in-chip {
+      animation: pop-in 250ms cubic-bezier(0.23, 1, 0.32, 1) both;
+    }
+    .anim-fade-in {
+      animation: fade-in 0.25s ease-out both;
+    }
+    .anim-pop {
+      animation: pop-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    /* ==========================================================
+       CHAT MOTION LIBRARY — plain CSS, no framer-motion.
+       Every entrance has a matching exit so open/close reads the
+       same in both directions. Use useCssPresence() for the exits;
+       entrances are safe to apply directly to a mounted element.
+       ========================================================== */
+
+    /* Entrances */
+    .anim-slide-in-right { animation: slide-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .anim-slide-out-right { animation: slide-out-right 180ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+    .anim-tab-panel { animation: tab-panel-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .diff-row-virtual { content-visibility: auto; contain-intrinsic-size: auto 20px; }
+    .streaming-caret { animation: streaming-caret 1s step-end infinite; }
+    .stream-token-in { display: inline; animation: token-in 420ms ease-out both; }
+    .anim-list-item { animation: list-item-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+    /* Generating skeletons (ui/GeneratingCard.tsx) — see the keyframes in
+       "UI MOTION PRIMITIVES". One 2.6s cadence across all of them so the
+       stages feel like one machine working, not five animations. */
+    .gen-progress { animation: gen-progress 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    .gen-breathe  { animation: gen-breathe 2.6s ease-in-out infinite; }
+    .gen-bar      { animation: gen-bar 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite; transform-origin: bottom; }
+    .gen-draw     { animation: gen-draw 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite; stroke-dasharray: 240; }
+    .gen-sheen    {
+      animation: gen-sheen 2.9s ease-in-out infinite;
+      background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--color-text-primary) 7%, transparent) 50%, transparent 65%);
+    }
+
+    /* The OS asked for less motion: the card still explains what is being
+       built, it just stops moving. */
+    @media (prefers-reduced-motion: reduce) {
+      .gen-progress, .gen-breathe, .gen-bar, .gen-draw, .gen-sheen {
+        animation: none;
+      }
+      .streaming-caret { animation: none; opacity: 0.7; }
+      .stream-token-in { animation: none; }
+      .gen-progress { opacity: 0.6; transform: none; }
+      .gen-draw { stroke-dashoffset: 0; }
+    }
+
+    /* Exits — every exit is 240ms so one `useCssPresence(open, 240)` window
+       fits all of them. If you change a duration here, change the matching
+       call site too: too short unmounts mid-animation (visual cut), too long
+       leaves a finished node on screen. */
+    .anim-fade-out    { animation: fade-out 240ms ease-in both; }
+
+    /* Faster close variants — the model/reasoning selectors and the composer
+       "+" menu are dismissed far more often than they are opened, so their
+       exit is quicker than the shared 240ms. Presence windows must match:
+       useCssPresence(open, 170) for the sheet/scale pair, 150 for the fade. */
+    .anim-scale-in-fast  { animation: scale-in-origin 140ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .anim-scale-out-fast { animation: scale-out-origin 150ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+    .anim-fade-in-fast   { animation: fade-in 140ms ease-out both; }
+    .anim-fade-out-fast  { animation: fade-out 150ms ease-in both; }
+    .anim-sheet-in-fast  { animation: sheet-in 170ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .anim-sheet-out-fast { animation: sheet-out 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+
+    /* Settings modal: a bottom sheet on phones, a rising dialog on desktop.
+       The breakpoint lives here because `md:` variants do not apply to plain
+       component-layer classes. */
+    .settings-panel-in  { animation: sheet-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .settings-panel-out { animation: sheet-out 200ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+    /* Backdrop out matches the 200ms presence window so it finishes exactly
+       as the panel unmounts rather than being cut off. */
+    .anim-backdrop-out { animation: fade-out 200ms ease-in both; }
+    @media (min-width: 768px) {
+      .settings-panel-in  { animation: rise-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+      .settings-panel-out { animation: drop-out 200ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+    }
+
+    /* New-chat welcome: the greeting block rises in, the composer follows a
+       beat later. Both replay because ChatInterface remounts the block with a
+       key derived from the active chat id. */
+    .anim-welcome-in  { animation: fade-up 480ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .anim-composer-in { animation: rise-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+    /* Staggered children: direct descendants rise in sequence on mount.
+       Delays cap at the 12th child so long lists don't feel sluggish —
+       the tail appears together as one soft wave. */
+    .stagger > * {
+      animation: fade-up 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .stagger > *:nth-child(1) { animation-delay: 0ms; }
+    .stagger > *:nth-child(2) { animation-delay: 40ms; }
+    .stagger > *:nth-child(3) { animation-delay: 80ms; }
+    .stagger > *:nth-child(4) { animation-delay: 120ms; }
+    .stagger > *:nth-child(5) { animation-delay: 160ms; }
+    .stagger > *:nth-child(6) { animation-delay: 200ms; }
+    .stagger > *:nth-child(7) { animation-delay: 240ms; }
+    .stagger > *:nth-child(8) { animation-delay: 280ms; }
+    .stagger > *:nth-child(9) { animation-delay: 320ms; }
+    .stagger > *:nth-child(10) { animation-delay: 360ms; }
+    .stagger > *:nth-child(11) { animation-delay: 400ms; }
+    .stagger > *:nth-child(12) { animation-delay: 440ms; }
+    .stagger > *:nth-child(n + 13) { animation-delay: 480ms; }
+
+    .globe-meridian {
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: globe-meridian-sweep 2.2s ease-in-out infinite;
+    }
+    .globe-meridian-b {
+      animation-delay: -1.1s;
+    }
+
+    .tm-icon {
+      display: block;
+    }
+    .tm-think-arc {
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: tm-think-arc 1.15s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+    }
+    .tm-dot-1 {
+      animation: tm-dot-1 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+    }
+    .tm-dot-2 {
+      animation: tm-dot-2 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+    }
+    .tm-dot-3 {
+      animation: tm-dot-3 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+    }
+    .tm-fetch-drop {
+      animation: tm-fetch-drop 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+    .tm-lens-pulse {
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: tm-lens-pulse 1.8s ease-in-out infinite;
+    }
+    .tm-code-slash {
+      animation: tm-code-slash 1.6s ease-in-out infinite;
+    }
+    .tm-cursor-blink {
+      animation: tm-cursor-blink 1.1s ease-in-out infinite;
+    }
+    .tm-scan-beam {
+      animation: tm-scan-beam 1.75s ease-in-out infinite;
+    }
+    .tm-ink-line {
+      animation: tm-ink-line 1.6s ease-in-out infinite;
+    }
+    .tm-wave-1 { animation: tm-wave 1.5s ease-in-out 0ms infinite; }
+    .tm-wave-2 { animation: tm-wave 1.5s ease-in-out 220ms infinite; }
+    .tm-wave-3 { animation: tm-wave 1.5s ease-in-out 440ms infinite; }
+    .tm-clock-sweep {
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: tm-clock-sweep 2.6s linear infinite;
+    }
+    .tm-ecg-trace {
+      animation: tm-ecg-trace 1.9s ease-in-out infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .tm-live * {
+        animation: none !important;
+      }
+    }
+
+    .thinking-shimmer-text {
+      background-image: linear-gradient(
+        90deg,
+        var(--color-text-secondary) 0%,
+        var(--color-text-secondary) 36%,
+        var(--color-text-tertiary) 50%,
+        var(--color-text-secondary) 64%,
+        var(--color-text-secondary) 100%
+      );
+      background-size: 240% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: thinking-shimmer 2.2s linear infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .thinking-shimmer-text {
+        animation: none;
+        background-image: none;
+        color: var(--color-text-secondary);
+      }
+    }
+
+    /* Settings switch: the knob slides, the track colour fades. */
+    .ms-switch {
+      transition: background-color 200ms ease-out, border-color 200ms ease-out;
+    }
+    .ms-switch::after {
+      transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms ease-out;
+    }
+    .peer:checked + .ms-switch::after {
+      animation: ms-switch-pop 240ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .custom-scrollbar::-webkit-scrollbar-thumb { transition: background-color 0.3s ease; }
+  }
+}
+
+/* ============================================================
+   UNIVERSAL MOTION & MICRO-INTERACTION LAYER
+   Runs on every device and viewport — phones, tablets and desktops alike.
+   All animations here are transform/opacity only: composited, no layout,
+   no paint, so they stay cheap even on the low device tier.
+   ============================================================ */
+@media all {
+
+    /* Chat messages: soft rise-and-fade as they mount. Short and quiet —
+       8px max travel, 260ms, decelerating. Applied to the row wrapper the
+       list renders per message; `once` semantics are unnecessary because
+       rows only mount once per chat view. */
+    @keyframes aetheio-msg-in {
+      from {
+        opacity: 0;
+        transform: translateY(8px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    [data-message-id] {
+      animation: aetheio-msg-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    /* Buttons and links: colour and transform ease together so hover and
+       press feedback never snaps. Shadow is deliberately absent — it repaints
+       the whole box, which is the one thing this layer avoids. */
+    button:not([disabled]),
+    a[href] {
+      transition-property: color, background-color, border-color, opacity, transform;
+      transition-duration: 170ms;
+      transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    /* Rows and cards that are plain elements (not buttons) get the same quiet
+       colour easing, so lists of links and reveal rows feel of one piece. */
+    .ui-ease {
+      transition: color 170ms ease, background-color 170ms ease, border-color 170ms ease, opacity 170ms ease;
+    }
+
+    /* Keyboard focus rings ease in instead of popping. */
+    :focus-visible {
+      transition: outline-offset 120ms ease;
+    }
+}
+
+/* ============================================================
+   MID-TIER DEVICE OVERRIDES
+   Activated by the boot benchmark (index.html) for devices whose measured
+   CPU score lands between the low and high thresholds — classically cheap
+   octa-core phones (8× A55, 4GB) that report flagship-like specs. Mid-tier
+   devices keep smooth transitions and normal visual fidelity but lose the
+   two compositor killers that dominate frame time on weak GPUs:
+   backdrop-filter blur (full-surface Gaussian per frame) and the heaviest
+   multi-layer shadows. Less aggressive than the low tier: no animation
+   suppression, no full-app blur removal (the mobile blur-kill below already
+   handles phones).
+   ============================================================ */
+html.dev-tier-mid .backdrop-blur-xl,
+html.dev-tier-mid .backdrop-blur-2xl {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: color-mix(in srgb, var(--color-bg-elevated, #ffffff) 90%, transparent);
+}
+html.dev-tier-mid .shadow-2xl {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2) !important;
+}
+
+/* Composition hints for chat scroll perf on weak GPUs */
+html.dev-tier-low .custom-scrollbar::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+}
+
+/* ============================================================
+   MOBILE BLUR KILL — applies to EVERY touch device, not just
+   low-tier ones. Android WebView's compositor is far weaker than
+   desktop Chrome's: backdrop-filter there forces a full-surface
+   Gaussian re-raster on EVERY frame of any animation that overlaps
+   it (sidebar drawer slide, sheet entrances, backdrop fades) —
+   measured as the #1 source of the "feels laggy on my good phone"
+   jank. `(hover: none) and (pointer: coarse)` targets phones and
+   tablets specifically; desktops and touch-laptops keep their blur.
+   Fallback fills preserve the contrast the blur was providing.
+   ============================================================ */
+@media (hover: none) and (pointer: coarse) {
+  *,
+  *::before,
+  *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .backdrop-blur-xs,
+  .backdrop-blur-sm,
+  .backdrop-blur-md,
+  .backdrop-blur-lg,
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl {
+    background-color: color-mix(in srgb, var(--color-bg-elevated, #ffffff) 90%, transparent);
+  }
+  .bg-black\/60,
+  .bg-black\/75,
+  .bg-black\/85 {
+    background-color: rgba(0, 0, 0, 0.72);
+  }
+  /* Shadows on large animated surfaces are the #2 cost — flatten the
+     heaviest tiers on phones only. */
+  .shadow-2xl {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2) !important;
+  }
+}
+
+/* ============================================================
+   MERMAID DIAGRAM THEMING & CONTRAST
+   ============================================================ */
+.mermaid-svg-container,
+.mermaid-fullscreen-svg {
+  shape-rendering: geometricPrecision;
+  text-rendering: geometricPrecision;
+}
+
+.mermaid-svg-container svg,
+.mermaid-fullscreen-svg svg {
+  overflow: visible !important;
+}
+
+.mermaid-svg-container foreignObject,
+.mermaid-fullscreen-svg foreignObject {
+  overflow: visible !important;
+}
+
+/* Ensure KaTeX inside Mermaid nodes aligns properly and inherits node text color */
+.mermaid-svg-container .katex,
+.mermaid-fullscreen-svg .katex {
+  display: inline-block;
+  vertical-align: middle;
+  line-height: normal;
+  color: inherit !important;
+}
+
+.mermaid-svg-container .katex-html,
+.mermaid-fullscreen-svg .katex-html {
+  color: inherit !important;
+}
+
+/* Node labels typography and vertical centering */
+.mermaid-svg-container .nodeLabel,
+.mermaid-fullscreen-svg .nodeLabel {
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 13.5px;
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+/* Subgraphs (clusters) styling */
+.mermaid-svg-container .cluster text,
+.mermaid-fullscreen-svg .cluster text {
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+/* Edge labels */
+.mermaid-svg-container .edgeLabel,
+.mermaid-fullscreen-svg .edgeLabel {
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+
+/* ============================================================
+   EDITORIAL LAYER
+   Type scale and quiet micro-labels shared by the public pages
+   and the app shell; colours come from the tokens above.
+   ============================================================ */
+
+:root {
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Display headings share the body sans. The editorial serif is gone: the app
+   reads in one family at every weight, like a chat surface rather than a page. */
+.font-display {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* Quiet section caption — sentence case, never a tracked uppercase label. */
+.ui-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Switches share the app's pill language. */
+.ms-switch {
+  border-radius: 9999px;
+}
+.ms-switch::after {
+  border-radius: 9999px;
+  height: 16px;
+  width: 16px;
+  margin-top: -8px;
+}
+.peer:checked + .ms-switch::after {
+  transform: translateX(20px);
+}
+
+/* Chat prose headings: balance the last line instead of orphaning a word. */
+[data-md-heading='true'] {
+  text-wrap: balance;
+}
+
+/* ============================================================
+   SETTINGS
+   An app screen: paper ground, white panels, ink chrome. The one
+   blue marks data only (the local storage meter), never the
+   chrome. Every tier that carries words clears 4.5:1 on the
+   surface under it — the app's tertiary grey is a 3.9:1 label, so
+   this panel carries its own muted ink.
+   ============================================================ */
+.settings-screen {
+  /* The settings chrome follows the active appearance theme: these map onto
+     the global palette the appearance engine writes on <html>. */
+  --st-ground: var(--color-bg-primary);
+  --st-surface: var(--color-bg-elevated);
+  --st-sunken: var(--color-bg-muted);
+  --st-border: var(--color-border);
+  --st-rule: var(--color-border-subtle);
+  --st-ink: var(--color-text-primary);
+  --st-muted: var(--color-text-secondary);
+  --st-line: var(--color-border-strong);
+  --st-accent: var(--color-accent);
+  --st-track: var(--color-bg-hover);
+  --st-active: var(--color-bg-hover);
+  --st-pos: #1A7F4B;  --st-pos-bg: #E7F6EC;  --st-pos-ink: #0B3B20;
+  --st-neg: #B42318;  --st-neg-bg: #FDECEC;  --st-neg-ink: #7A1D16;
+  --st-warn-bg: #FFF8E6; --st-warn-ink: #7A5A12; --st-warn-line: #F0DFAE;
+}
+
+.dark .settings-screen {
+  --st-pos: #4ADE80;  --st-pos-bg: #10251A;  --st-pos-ink: #6EE7A0;
+  --st-neg: #F87171;  --st-neg-bg: #2A1416;  --st-neg-ink: #F87171;
+  --st-warn-bg: #241E12; --st-warn-ink: #E8C070; --st-warn-line: #4A3B1B;
+}
+
+/* Figures sit in columns and update in place, so they are tabular. */
+.settings-screen .st-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The switch is smaller here than the chat composer's: 32x18 is the
+   range the studied settings screens use. */
+.settings-screen .ms-switch {
+  width: 32px;
+  height: 18px;
+  background: var(--st-line);
+  border: 1px solid transparent;
+}
+.settings-screen .ms-switch::after {
+  height: 12px;
+  width: 12px;
+  margin-top: -6px;
+  background: #FFFFFF;
+  box-shadow: none;
+}
+.settings-screen .peer:checked + .ms-switch {
+  background: var(--st-ink);
+  border-color: var(--st-ink);
+}
+.settings-screen .peer:checked + .ms-switch::after {
+  transform: translateX(14px);
+  background: var(--st-surface);
+}
+
+/* Font-size fields in Appearance read as plain values, not steppers. */
+.settings-screen input[type="number"]::-webkit-outer-spin-button,
+.settings-screen input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.settings-screen input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* The contrast slider in Appearance: track and thumb borrow the theme. */
+.settings-screen .st-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--st-track);
+  outline: none;
+  cursor: pointer;
+}
+.settings-screen .st-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  width: 16px;
+  border-radius: 50%;
+  background: var(--st-ink);
+  border: 2px solid var(--st-surface);
+  box-shadow: 0 0 0 1px var(--st-line);
+}
+.settings-screen .st-range::-moz-range-thumb {
+  height: 12px;
+  width: 12px;
+  border-radius: 50%;
+  background: var(--st-ink);
+  border: 2px solid var(--st-surface);
+  box-shadow: 0 0 0 1px var(--st-line);
+}
+
+/* Appearance "Reduce motion: On" overrides the system preference. */
+html[data-reduce-motion="on"] *,
+html[data-reduce-motion="on"] *::before,
+html[data-reduce-motion="on"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* The sidebar's own second tier of text, following the active theme. */
+.app-sidebar {
+  --sb-muted: var(--color-text-secondary);
+}
+
+/* ============================================================
+   CHAT SURFACES
+   The composer, its menus and the model picker follow the same
+   register as the settings panel: ink chrome, one muted grey that
+   clears 4.5:1, one control border, no brand colour except where
+   a colour carries meaning.
+   ============================================================ */
+:root {
+  --ui-muted: #5D5D5D;
+  --ui-line: #D4D4D4;
+  --ui-rule: #EDEDED;
+  --ui-sunken: #F4F4F4;
+}
+.dark {
+  --ui-muted: #B2B9B7;
+  --ui-line: #33413D;
+  --ui-rule: #18201E;
+  --ui-sunken: #090B0A;
+}
+
+/* Composer mode toggles (Search, Agent, Reasoning). A mode that is on reads as
+   a soft rounded chip — the same language as the rest of the chat chrome. */
+.composer-toggle {
+  position: relative;
+  border-radius: 9999px;
+  color: var(--color-text-secondary);
+  background-color: transparent;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+/* Hover is the lighter of the two fills, so an active pill never dims when the
+   pointer lands on it. Pressing nudges the pill in, which is the only feedback
+   that says "this toggled" rather than "this opened something". */
+.composer-toggle:hover {
+  color: var(--color-text-primary);
+  background-color: color-mix(in srgb, var(--color-bg-hover) 60%, transparent);
+}
+.composer-toggle[data-on='true'] {
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-hover);
+}
+.composer-toggle:active {
+  transform: scale(0.97);
+}
+
+/* Effort slider in the model picker. The track fill is set per render through
+   --effort-fill so the ink reads as a position, not a progress bar. */
+.effort-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: transparent;
+  cursor: pointer;
+}
+.effort-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--color-text-primary) var(--effort-fill, 0%),
+    var(--color-bg-secondary) var(--effort-fill, 0%)
+  );
+}
+.effort-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  width: 14px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: var(--color-text-primary);
+  border: 3px solid var(--color-bg-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.effort-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--color-text-primary) var(--effort-fill, 0%),
+    var(--color-bg-secondary) var(--effort-fill, 0%)
+  );
+}
+.effort-slider::-moz-range-thumb {
+  height: 8px;
+  width: 8px;
+  border-radius: 9999px;
+  background: var(--color-text-primary);
+  border: 3px solid var(--color-bg-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.effort-slider:focus-visible {
+  outline: none;
+}
+.effort-slider:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--color-border-strong);
+  outline-offset: 2px;
+}
+
+/* What floats carries a shadow and no hard border. */
+@layer components {
+  .ui-popover {
+    border-radius: 16px;
+  }
+}
+.ui-popover {
+  box-shadow:
+    0 12px 32px -12px rgba(0, 0, 0, 0.22),
+    0 2px 6px -2px rgba(0, 0, 0, 0.08);
+}
+.dark .ui-popover {
+  box-shadow:
+    0 16px 40px -16px rgba(0, 0, 0, 0.7),
+    0 2px 6px -2px rgba(0, 0, 0, 0.4);
+}

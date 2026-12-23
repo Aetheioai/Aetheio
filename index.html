@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+  <!-- Static theme-color: light, matching the app's default theme, so a cold
+       start never flashes a dark status bar while the boot script runs. The
+       script updates this same tag when the resolved theme differs
+       (it looks for the media-less tag, so there must be exactly one). -->
+  <meta name="theme-color" content="#FBF9F4" />
+  
+  <!-- Google Fonts for UI & Auth (Inter body + Inter Tight display; Bengali fallbacks load via index.css).
+       Non-render-blocking: preload warms the CSS, the print-media swap keeps first paint
+       unblocked on slow mobile networks, and display=swap in the URL prevents FOUT lockup. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600&display=swap">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@400;500;600&display=swap" rel="stylesheet"></noscript>
+  
+  <title>Aetheio</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <!-- Fonts load via the Google Fonts stylesheet above (preconnect already
+       warms the connection). Do not hardcode preload links to specific
+       fonts.gstatic.com files — Google rotates those URLs on version bumps,
+       which causes 404s and "preloaded but not used" console warnings. -->
+  <script>
+    // Critical: Apply theme class and the saved appearance palette to <html>
+    // before rendering to prevent flash. The appearance engine persists the
+    // resolved variables on every change; replaying them here paints the
+    // chosen theme on the very first frame.
+    var isDark = false;
+    var bootBg = null;
+    try {
+      var mode = null;
+      try {
+        var appearance = JSON.parse(localStorage.getItem('aetheio_appearance') || 'null');
+        if (appearance && appearance.mode) mode = appearance.mode;
+      } catch (e) {}
+      var saved = localStorage.getItem('aetheio_theme') || localStorage.getItem('theme');
+      if (mode === 'light') isDark = false;
+      else if (mode === 'dark') isDark = true;
+      else if (mode === 'system') isDark = !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+      else isDark = saved === 'dark';
+      document.documentElement.classList.toggle('dark', isDark);
+
+      try {
+        var boot = JSON.parse(localStorage.getItem('aetheio_appearance_boot') || 'null');
+        if (boot && boot.dark === isDark && boot.vars) {
+          for (var key in boot.vars) document.documentElement.style.setProperty(key, boot.vars[key]);
+          bootBg = boot.vars['--color-bg-primary'] || null;
+        }
+      } catch (e) {}
+    } catch(e) {}
+
+    // Update theme-color meta tag based on initial theme (remove the static
+    // media-query pair so the explicit tag wins on all platforms)
+    var metaTheme = document.querySelector('meta[name="theme-color"]:not([media])');
+    if (!metaTheme) {
+      metaTheme = document.createElement('meta');
+      metaTheme.setAttribute('name', 'theme-color');
+      document.head.appendChild(metaTheme);
+    }
+    metaTheme.setAttribute('content', bootBg || (isDark ? '#0A0A0A' : '#FBF9F4'));
+
+    // Device-tier marker, applied before first paint so the CSS tier rules
+    // (no backdrop-blur, weaker shadows, capped DPR on low/mid tiers) are
+    // active from the very first frame — no post-hydration flash of jank.
+    //
+    // CPU micro-benchmark: specs alone misclassify cheap octa-core phones as
+    // flagships (same hardwareConcurrency/deviceMemory), which is exactly the
+    // fast-phone/slow-phone gap. A ~3ms mixed-integer/string-loop probe
+    // measures real single-thread speed instead. Score = millions of ops/sec.
+    // Cached for 7 days so the probe cost is paid once, not per launch.
+    // KEEP KEY/TTL/THRESHOLDS IN SYNC WITH src/utils/devicePerformance.ts.
+    try {
+      var _bench = null;
+      try {
+        var _raw = localStorage.getItem('aetheio_bench_v1');
+        if (_raw) {
+          var _p = JSON.parse(_raw);
+          if (_p && typeof _p.s === 'number' && (Date.now() - _p.ts) < 7 * 864e5) _bench = _p.s;
+        }
+      } catch (e) {}
+
+      if (_bench === null) {
+        // Mixed integer + array + string ops: touches the paths that matter
+        // for markdown re-parse and React reconciliation. Long enough to
+        // outlive timer jitter (~3-15ms), short enough to never delay paint.
+        var _t0 = performance.now();
+        var _acc = 0, _s = 'x';
+        for (var _i = 0; _i < 200000; _i++) {
+          _acc = (_acc + (_i ^ 0x5f3759df)) % 100003;
+          if ((_i & 1023) === 0) _s = ('' + _acc).padStart(6, '0');
+        }
+        _bench = Math.round(200000 / Math.max(0.5, performance.now() - _t0));
+        try { localStorage.setItem('aetheio_bench_v1', JSON.stringify({ s: _bench, ts: Date.now() })); } catch (e) {}
+      }
+
+      var _cores = navigator.hardwareConcurrency || 8;
+      var _mem = navigator.deviceMemory || 4;
+      // Motion is unconditional: every device and every viewport animates.
+      // Only the device tier below (CPU/RAM/benchmark) can trim compositor
+      // cost, and it never suppresses animation.
+      var _tier = _cores <= 2 || _mem <= 2 || _bench < 50 ? 'low'
+                : _bench < 150 ? 'mid'
+                : 'high';
+      if (_tier !== 'high') document.documentElement.classList.add('dev-tier-' + _tier);
+      // An override written by the FPS governor outranks every boot-time signal.
+      try {
+        var _ovr = localStorage.getItem('aetheio_perf_tier_override');
+        if (_ovr === 'low' || _ovr === 'mid') {
+          document.documentElement.classList.remove('dev-tier-low', 'dev-tier-mid');
+          document.documentElement.classList.add('dev-tier-' + _ovr);
+        }
+      } catch (e) {}
+    } catch (e) {}
+  </script>
+</head>
+
+<body>
+  <div id="root">
+    <noscript>
+      <div style="max-width: 800px; margin: 40px auto; padding: 32px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #1e293b; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0;">
+        <h1 style="font-size: 28px; margin-bottom: 12px; color: #0f172a;">Aetheio — Free Private BYOK AI Workspace + Websites, Apps & AI Services</h1>
+        <p style="font-size: 16px; color: #475569;">Aetheio is a free, private, in-browser AI workspace — connect your own API keys (OpenRouter, Google Gemini, OpenAI, Anthropic, DeepSeek), switch models mid-chat, snap on modular AI skills, learn AI in the built-in AI Hub, and keep every conversation on your own device. Need more? Professional services: websites, custom apps, business automation, custom AI, chat support, and AI training & consulting.</p>
+        <h2 style="font-size: 20px; margin-top: 24px; margin-bottom: 8px; color: #0f172a;">Core Capabilities</h2>
+        <ul style="padding-left: 20px; color: #334155;">
+          <li><strong>Multi-Provider BYOK:</strong> OpenRouter, Gemini, OpenAI, Anthropic, and DeepSeek on your own keys — zero markup, no subscription.</li>
+          <li><strong>Model Switching:</strong> Change models or providers any time, even mid-conversation, to compare how each one answers.</li>
+          <li><strong>Modular AI Skills:</strong> Opt-in add-ons for code review, math solving, document drafting, decision analysis, diagrams, and exam prep.</li>
+          <li><strong>AI Hub:</strong> Built-in AI news, tutorials, and curated tool listings to keep you current.</li>
+          <li><strong>100% Local &amp; Private:</strong> Conversations, files, and keys stay on your device in IndexedDB. No telemetry or server-side logging.</li>
+          <li><strong>Bring Your Own Key (BYOK):</strong> Direct browser connection to Google Gemini or OpenRouter with zero subscription fees. Quotas and rate limits are governed by your chosen provider tier.</li>
+          <li><strong>NCTB Creative Question Solver:</strong> Solves and generates Bangladeshi SSC and HSC Creative Questions according to standard four-tier grading (ক, খ, গ, ঘ).</li>
+          <li><strong>Step-by-Step Math &amp; Science:</strong> Derives calculus, algebra, geometry, and physics solutions with KaTeX LaTeX formatting.</li>
+          <li><strong>Bilingual Learning:</strong> Native support for English and Bangla (বাংলা).</li>
+          <li><strong>Professional Services:</strong> Websites, custom web & Android apps, business automation, custom AI, AI chat support for websites & WhatsApp, and AI training & consulting — order via WhatsApp from the Services section.</li>
+        </ul>
+        <p style="margin-top: 20px; font-size: 14px; color: #64748b;">JavaScript is required to run the interactive AI workspace. Please enable JavaScript in your browser to continue.</p>
+      </div>
+    </noscript>
+  </div>
+
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+
+</html>

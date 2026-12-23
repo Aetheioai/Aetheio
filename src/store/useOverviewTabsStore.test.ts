@@ -1,0 +1,74 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useOverviewTabsStore } from './useOverviewTabsStore';
+
+describe('useOverviewTabsStore', () => {
+  beforeEach(() => {
+    useOverviewTabsStore.setState({ bySession: {} });
+  });
+
+  it('defaults to the overview tab for a new session', () => {
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0].id).toBe('overview');
+    expect(state.activeTabId).toBe('overview');
+  });
+
+  it('deduplicates file tabs by path and updates initialView', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openFileTab('s1', 'src/App.tsx', 'source');
+    store.openFileTab('s1', 'src/index.css', 'source');
+    store.openFileTab('s1', 'src/App.tsx', 'diff');
+
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    const fileTabs = state.tabs.filter((t) => t.kind === 'file');
+    expect(fileTabs).toHaveLength(2);
+    expect(state.activeTabId).toBe('file:src/App.tsx');
+    expect(fileTabs.find((t) => t.path === 'src/App.tsx')?.initialView).toBe('diff');
+  });
+
+  it('selects an adjacent tab when closing the active tab and keeps overview pinned', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openReviewTab('s1');
+    store.openFilesTab('s1');
+    store.closeTab('s1', 'files');
+
+    let state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.activeTabId).toBe('review');
+
+    store.closeTab('s1', 'overview');
+    state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.tabs.some((t) => t.id === 'overview')).toBe(true);
+  });
+
+  it('isolates tabs across sessions', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openReviewTab('s1');
+    store.openTerminalTab('s2');
+
+    expect(useOverviewTabsStore.getState().getSessionState('s1').activeTabId).toBe('review');
+    expect(useOverviewTabsStore.getState().getSessionState('s2').activeTabId).toBe('terminal:main');
+  });
+
+  it('opens and deduplicates inline artifact and live preview tabs', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openArtifactTab('s1', {
+      id: 'blackhole',
+      title: 'Black Hole',
+      code: '<h1>Black Hole</h1>',
+      language: 'html',
+    });
+    store.openPreviewTab('s1', 'http://localhost:5173');
+    store.openArtifactTab('s1', {
+      id: 'blackhole',
+      title: 'Black Hole v2',
+      code: '<h1>Black Hole v2</h1>',
+      language: 'html',
+    });
+
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.activeTabId).toBe('artifact:blackhole');
+    expect(state.tabs.filter((t) => t.kind === 'artifact')).toHaveLength(1);
+    expect(state.tabs.find((t) => t.kind === 'artifact')?.title).toBe('Black Hole v2');
+    expect(state.tabs.filter((t) => t.kind === 'preview')).toHaveLength(1);
+  });
+});
