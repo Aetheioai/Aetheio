@@ -9,6 +9,7 @@
 import type { ChatMessage, ChatSession } from '../../types';
 import { isQuotaError } from '../../utils/quotaErrors';
 import {
+  LEGACY_GUEST_UID,
   SESSION_CACHE_KEY_PREFIX,
   SESSION_CACHE_LEGACY_KEY,
   SESSION_CACHE_MAX_ENTRIES,
@@ -20,6 +21,57 @@ import {
 /** Minimum gap between session order bumps caused by streaming checkpoints. */
 const SESSION_TOUCH_MIN_INTERVAL_MS = 30_000;
 const lastSessionTouchAt = new Map<string, number>();
+let legacySessionsRecovered = false;
+
+async function recoverLegacySessionsIntoGuest(userId: string): Promise<ChatSession[]> {
+  if (legacySessionsRecovered || userId !== LEGACY_GUEST_UID) return [];
+  legacySessionsRecovered = true;
+
+  const collected: ChatSession[] = [];
+  const seenIds = new Set<string>();
+  const addSessions = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (item && typeof item === 'object' && typeof (item as ChatSession).id === 'string') {
+        const s = item as ChatSession;
+        if (!seenIds.has(s.id)) {
+          seenIds.add(s.id);
+          collected.push({ ...s, userId });
+        }
+      }
+    }
+  };
+
+  try {
+    const keys = await localSessionsStore.keys();
+    for (const key of keys) {
+      if (key === userId) continue;
+      try {
+        const stored = await localSessionsStore.getItem<ChatSession[]>(key);
+        addSessions(stored);
+      } catch {}
+    }
+  } catch {}
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(SESSION_CACHE_KEY_PREFIX)) continue;
+        const owner = key.slice(SESSION_CACHE_KEY_PREFIX.length);
+        if (owner === userId) continue;
+        try {
+          const raw = localStorage.getItem(key);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          addSessions(Array.isArray(parsed) ? parsed : parsed?.sessions);
+        } catch {}
+      }
+    } catch {}
+  }
+
+  return collected;
+}
 
 interface DbSessionsContext {
   sessionCacheKey(userId: string): string;
@@ -127,17 +179,43 @@ export const sessionMethods = {
     // The memory copy is written on every save and is the freshest source;
     // reading IndexedDB first made each checkpoint pay a full deserialize.
     const memory = sessionMemoryCache.get(userId);
-    if (memory && memory.length > 0) return memory;
+    if (memory && memory.length > 0 && (userId !== LEGACY_GUEST_UID || legacySessionsRecovered)) {
+      return memory;
+    }
+    let current: ChatSession[] = [];
     try {
       const fromStore = await localSessionsStore.getItem<ChatSession[]>(userId);
       if (Array.isArray(fromStore) && fromStore.length > 0) {
-        sessionMemoryCache.set(userId, fromStore);
-        return fromStore;
+        current = fromStore;
       }
     } catch (err) {
       console.warn('[Storage] localSessionsStore read fallback:', err);
     }
-    return this.getCachedSessions(userId);
+    if (current.length === 0) {
+      current = this.getCachedSessions(userId);
+    }
+
+    if (userId === LEGACY_GUEST_UID && !legacySessionsRecovered) {
+      const recovered = await recoverLegacySessionsIntoGuest(userId);
+      if (recovered.length > 0) {
+        const existingIds = new Set(current.map((s) => s.id));
+        const missing = recovered.filter((s) => !existingIds.has(s.id));
+        if (missing.length > 0) {
+          const merged = [...current, ...missing].sort(
+            (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+          );
+          sessionMemoryCache.set(userId, merged);
+          void this.saveLocalSessions(userId, merged).catch(() => {});
+          return merged;
+        }
+      }
+    }
+
+    if (current.length > 0) {
+      sessionMemoryCache.set(userId, current);
+      return current;
+    }
+    return [];
   },
 
   async saveLocalSessions(userId: string, sessions: ChatSession[]): Promise<void> {
