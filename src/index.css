@@ -949,8 +949,8 @@ html.dev-tier-low .shadow-xl {
     50%, 100% { opacity: 0; }
   }
   @keyframes token-in {
-    from { opacity: 0; filter: blur(6px); transform: translateY(3px); }
-    to   { opacity: 1; filter: blur(0);   transform: translateY(0); }
+    from { opacity: 0; }
+    to   { opacity: 1; }
   }
 
   @keyframes list-item-in {
@@ -1072,7 +1072,7 @@ html.dev-tier-low .shadow-xl {
     .anim-tab-panel { animation: tab-panel-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both; }
     .diff-row-virtual { content-visibility: auto; contain-intrinsic-size: auto 20px; }
     .streaming-caret { animation: streaming-caret 1s step-end infinite; }
-    .stream-token-in { display: inline; animation: token-in 420ms ease-out both; }
+    .stream-token-in { display: inline; animation: token-in 90ms linear both; }
     .anim-list-item { animation: list-item-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 
     /* Generating skeletons (ui/GeneratingCard.tsx) — see the keyframes in

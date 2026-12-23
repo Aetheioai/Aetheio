@@ -9,10 +9,9 @@ function shouldSmooth(): boolean {
   return getDeviceTier() !== 'low';
 }
 
-const BASE_CHARS_PER_SEC = 220;
-const CATCHUP_FACTOR = 6;
-// ~30fps halves ReactMarkdown re-parse cost on mid-range phones.
-const MIN_UPDATE_MS = 32;
+const BASE_CHARS_PER_SEC = 420;
+const CATCHUP_FACTOR = 10;
+const MIN_UPDATE_MS = 16;
 
 export function useSmoothStreamText(rawText: string, isStreaming: boolean): string {
   const [displayed, setDisplayed] = useState(rawText);

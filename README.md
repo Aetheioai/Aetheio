@@ -57,12 +57,15 @@ Every chat turn runs on the **Rust desktop agent runtime** (`src-tauri/src/agent
 
 | Category | Capabilities |
 |---|---|
-| **Files & search** | `read_file` (line-sliced reads & images up to 4 MB), `write_file` (with append), `edit_file` (CRLF/BOM-preserving), `apply_patch` (atomic multi-file patches), `manage_file` (`move`, `copy`, `mkdir`, `delete` with system-root guards), `list_dir`, and `search` |
-| **Shell & processes** | `run_command` (PowerShell 7 / Windows PowerShell with UTF-8 output and truncation) and `manage_process` (`list`, `output`, `send_input`, `stop`) for dev servers and watchers |
-| **Local folders & Git** | Attach local folders or use per-chat managed workspaces with explicit `C:\...` paths, live disk watching, Git branch/diff inspection, and automatic `AGENTS.md` / `CLAUDE.md` / `.aetheio.md` discovery |
-| **Bridged tools** | `read_skill`, `read_project_file`, `search_chats`, `web_search`, `web_fetch`, and `image_search` |
-| **Files & Changes panel** | Per-chat file tree, session & Git diffs, text/image/PDF/DOCX/XLSX previews, downloads, and HTML/localhost previews via `preview_file` |
-| **Safety & recovery** | Clean abort preserving partial output, automatic interrupted tool-call repair, loop/oscillation guards, and path-scoped approval prompts |
+| **Files & search** | `read_file` (line-sliced reads, auto UTF-16LE/BE decode, UTF-8 BOM stripping, images up to 4 MB), `write_file` (auto-mkdir, append, preserves existing CRLF/UTF-8 BOM), `edit_file` (4-tier matching, `edits[]`, `replace_all`, CRLF/BOM-preserving), `apply_patch` (atomic multi-file patches), `manage_file` (`move`, `copy`, `mkdir`, `delete`), `list_dir`, and `search` (glob & regex/literal) |
+| **Shell & processes** | `run_command` (PowerShell 5.1+/7 with UTF-8, full CRLF preservation, `[stderr]` separation, partial output on timeout, 500-line / 12 KB cap) and `manage_process` (`list`, repeatable `output` polling, `send_input`, `stop` with process-tree cleanup, up to 40 background processes) |
+| **Browser QA** | `browser_action` — interactive headless Edge/Chromium CDP tool (`navigate`, `click`, `type`, `scroll`, `eval`, `console_logs`, `network_errors`, `screenshot`, `close`) with ring-buffered error capture and temp profile cleanup |
+| **Sub-agents** | `delegate_task` — swarm-inspired parallel fan-out of 1–4 isolated read-only research/review workers (`read_file`, `list_dir`, `search`, up to 15 steps each) returning concise summaries back to the parent |
+| **MCP client** | Native **stdio** and **Streamable HTTP** MCP client with persistent config (`mcp_servers.json`), secret redaction, `initialize` `instructions` injection, background auto-connect on launch, `Reconnect all`, and per-tool permission gating |
+| **Local memory** | `memory_search` — zero-LLM local SQLite FTS5/BM25 search (`agent_memory.db`) plus user-editable per-project memory notes injected in the `SessionStable` prompt layer (no background LLM calls) |
+| **Local folders & Git** | Attach local folders or use per-chat managed workspaces, live disk watching, Git branch/diff inspection, **per-file Revert** in Review, and automatic `AGENTS.md` / `CLAUDE.md` / `.aetheio.md` discovery |
+| **Bridged & diag tools** | `read_skill`, `read_project_file`, `search_chats`, `web_search`, `web_fetch`, `image_search`, `preview_file`, `screenshot_url`, and `doctor` (`self_check`) |
+| **Safety, limits & undo** | Hard-denied sibling workspace & internal app-data isolation in all modes; `request_review`, `auto`, and full-bypass `turbo` modes; raised limits (**1,500** warning / **2,000** limit + **100** cleanup reserve, **2,500** requests); per-message SHA-256 checkpoints with **50/session** & **250 MB** pruning; persisted **Undo to this point** |
 
 ### Bring Your Own Key (BYOK)
 
@@ -75,8 +78,9 @@ Every chat turn runs on the **Rust desktop agent runtime** (`src-tauri/src/agent
 
 - Streaming Markdown with GFM tables, KaTeX math, syntax-highlighted code, GitHub alerts, and foldable reasoning trails.
 - **Attachments:** Up to 3 files, 30 MB each (images, PDFs, DOCX, text, audio, video, and arbitrary files) with full-screen lightbox image viewing (zoom up to 800%, pan, gallery navigation).
-- **Quotes, pins & queued messages:** Quote excerpts for targeted follow-ups, pin chats, opt in to follow-up suggestions, and queue messages while a turn is running.
-- **Context management:** Per-chat window presets (128k, 272k, 512k, 1M, or custom 32k–2M), live usage meter, manual **Compact chat now**, and automatic compaction at 90%.
+- **Quotes, pins, steering & undo:** Quote excerpts for targeted follow-ups, pin chats, steer running Agent turns live without cancelling (`agent_steer_turn`), view subtle inline turn notices & `[stderr]` output, inspect collapsed per-turn metrics (tokens, cache hit %, slowest tools, compactions), and revert files + history via **Undo to this point**.
+- **Context management:** Per-chat window presets (128k, 272k, 512k, 1M, or custom 32k–2M), live usage meter, manual **Compact chat now**, and automatic **mid-turn** compaction at 82% of the context window.
+- **Settings → Agent:** One-click **`agent_doctor` self-check**, **MCP Servers** manager (stdio / HTTP, Connect/Disconnect, Reconnect all, redacted secrets), and local **Memory** notes editor.
 - **Projects:** Keep a standing objective, custom instructions, and local reference files grouped together.
 - **Languages & tone:** 15 reply languages, 6 style presets (Professional, Friendly, Candid, Quirky, Efficient, Cynical), tone sliders, and custom instructions.
 - **Appearance:** Light (default), dark, and system modes, ready themes, custom accent/background/foreground palettes, UI/code font sizes, copyable/downloadable themes, and reduced-motion support.
@@ -227,9 +231,11 @@ Aetheio/
 
 - **Direct-to-provider:** Built-in and custom providers speak either OpenAI (`/chat/completions`) or Anthropic (Messages) schemas, streamed directly from the Rust runtime over `reqwest` SSE.
 - **Unified Rust turn engine:** All turns execute inside `src-tauri/src/agent/`. The TypeScript adapter (`src/services/chat-engine/runTurn.ts`, `tauriAgent.ts`) bridges events, approvals, and bridged tools to React.
-- **Dual transcript with sync marker:** The visible chat (IndexedDB) and the durable model transcript (per-session SQLite) reconcile before each turn — the user's view always wins, corrupt rows are skipped safely, and interrupted tool calls are repaired automatically.
-- **Prompt caching & compaction:** Deterministic prompt layout enables prefix caching on supported routes. Compaction triggers at 90% of the resolved window using the chat's selected model, followed by incremental SQLite vacuuming.
-- **Document generation:** Local Python (`python-docx`, `matplotlib`, `fpdf2`, `pypdf`, `openpyxl`) runs through `run_command` with Bangla shaping and vector/high-DPI LaTeX equations.
+- **Dual transcript with sync marker:** The visible chat (IndexedDB, with automatic legacy-to-`guest-local` recovery) and the durable model transcript (per-session SQLite) reconcile before each turn — the user's view always wins, corrupt rows are skipped safely, and interrupted tool calls are repaired automatically.
+- **Modular layered prompt engine (`src-tauri/src/agent/prompt/`):** Strict `StaticGlobal` → `SessionStable` → `Dynamic` cache tiers with deterministic sorting and `PromptReport` token metrics. Connecting/disconnecting MCP servers or updating tool instructions stays isolated in the `Dynamic` tail so prefix caching never breaks.
+- **Compaction & checkpoints:** Mid-turn auto-compaction triggers at 82% of the resolved window (keeping the last 6 messages verbatim). Content-addressed SHA-256 checkpoints snapshot the workspace before each turn with automatic pruning (50/session, 250 MB global).
+- **Document generation:** Local Python (`python-docx`, `matplotlib`, `pypdf`, `pymupdf`, `typst`, `openpyxl`, `xlsxwriter`) runs through `run_command` with Bangla shaping and vector/high-DPI LaTeX equations.
+- **Self-diagnosis & regression suite:** Run `agent_doctor` from **Settings → Agent**, via the `doctor` tool, or run `scripts/agent-harness/regression.ts`.
 
 ---
 
