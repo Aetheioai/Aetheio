@@ -567,13 +567,13 @@ pub fn evaluate_tool_permission(
         inspect_tool_external_paths(tool_name, args, workspace_root);
     let is_external = !external_paths.is_empty();
 
-    if mode == PermissionMode::Turbo && !is_external {
+    if mode == PermissionMode::Turbo {
         return PermissionEvaluation {
             requires_approval: false,
             scope_key: tool_name.to_string(),
             summary: String::new(),
             detail: None,
-            is_external: false,
+            is_external,
         };
     }
 
