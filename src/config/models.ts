@@ -22,5 +22,8 @@ export function deriveModelLabel(modelId: string): string {
   if (modelId === DEFAULT_MODEL) return 'Aetheio';
   const parts = modelId.split('/');
   const base = parts.length > 1 ? parts[1] : parts[0];
-  return base.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return base
+    .replace(/[-_]/g, ' ')
+    .replace(/:([a-z0-9-]+)$/i, ' ($1)')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }

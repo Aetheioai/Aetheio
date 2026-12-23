@@ -13,11 +13,9 @@ export const normalize = (s: string) => s.toLowerCase().trim();
 export const cleanModelName = (name: string): string => {
   if (!name) return '';
   const cleaned = name.trim();
-  const colonIdx = cleaned.indexOf(':');
-  if (colonIdx > 0 && colonIdx < cleaned.length - 1) {
-    const rest = cleaned.substring(colonIdx + 1).trim();
-    if (rest) return rest;
-  }
+  // Only strip vendor display prefixes like "OpenAI: GPT-5", never ID suffixes like "vendor/model:free".
+  const match = cleaned.match(/^([^:/]+):\s+(.+)$/);
+  if (match && match[2].trim()) return match[2].trim();
   return cleaned;
 };
 

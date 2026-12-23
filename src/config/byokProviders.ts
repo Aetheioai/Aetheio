@@ -1,4 +1,5 @@
 import { fetchWithRetry } from '../services/byokFetch';
+import { getCustomProviderLogo } from './providerLogos';
 
 export type ByokProviderId = 'openrouter' | 'gemini' | 'openai' | 'anthropic' | 'deepseek';
 
@@ -379,11 +380,13 @@ export interface CustomProviderRecord {
 }
 
 export function buildCustomProviderDef(rec: CustomProviderRecord): ByokProviderDef {
+  const matchedLogo = getCustomProviderLogo(rec);
   return {
     id: rec.id as unknown as ByokProviderId,
     label: rec.name || 'Custom provider',
     shortLabel: rec.name || 'Custom',
-    logo: customProviderLogoDataUri(rec.name || '?'),
+    logo: matchedLogo?.logo ?? customProviderLogoDataUri(rec.name || '?'),
+    ...(matchedLogo?.logoDark ? { logoDark: matchedLogo.logoDark } : {}),
     schema: rec.schema,
     chatEndpoint: customChatEndpoint(rec.baseUrl, rec.schema),
     chatHeaders: (apiKey) => customChatHeaders(apiKey, rec.authStyle),

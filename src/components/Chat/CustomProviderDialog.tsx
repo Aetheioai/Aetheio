@@ -19,6 +19,8 @@ import {
   type CustomProviderTemplate,
 } from '../../config/customProviderTemplates';
 import { useToast } from '../ui/Toast';
+import { ProviderLogo } from './ProviderLogo';
+import { getCustomProviderLogo, getTemplateLogo } from '../../config/providerLogos';
 
 interface CustomProviderDialogProps {
   open: boolean;
@@ -374,16 +376,22 @@ export const CustomProviderDialog: React.FC<CustomProviderDialogProps> = ({
             <div className="px-3 pb-1 pt-2 text-[10px] font-semibold text-[var(--color-text-tertiary)]">
               Your providers
             </div>
-            {matchingProviders.map((p) => (
+            {matchingProviders.map((p) => {
+              const pLogo = getCustomProviderLogo(p);
+              return (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => chooseExistingProvider(p)}
                 className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer flex items-center gap-2.5"
               >
-                <span className="w-6 h-6 rounded-md bg-[var(--color-brand-primary)]/10 border border-[var(--color-brand-primary)]/20 flex items-center justify-center text-[11px] font-bold text-[var(--color-brand-primary)] shrink-0">
-                  {p.name.charAt(0).toUpperCase()}
-                </span>
+                {pLogo ? (
+                  <ProviderLogo def={pLogo} className="w-6 h-6 shrink-0" />
+                ) : (
+                  <span className="w-6 h-6 rounded-md bg-[var(--color-brand-primary)]/10 border border-[var(--color-brand-primary)]/20 flex items-center justify-center text-[11px] font-bold text-[var(--color-brand-primary)] shrink-0">
+                    {p.name.charAt(0).toUpperCase()}
+                  </span>
+                )}
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-medium text-[var(--color-text-primary)] truncate">
                     {p.name}
@@ -394,7 +402,8 @@ export const CustomProviderDialog: React.FC<CustomProviderDialogProps> = ({
                 </span>
                 <Pencil size={12} className="shrink-0 text-[var(--color-text-tertiary)]" />
               </button>
-            ))}
+              );
+            })}
             <div className="px-3 pb-1 pt-3 text-[10px] font-semibold text-[var(--color-text-tertiary)]">
               Add a provider
             </div>
@@ -407,22 +416,29 @@ export const CustomProviderDialog: React.FC<CustomProviderDialogProps> = ({
           if (t.id === 'custom' && detected) return false;
           const q = query.toLowerCase();
           return t.label.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
-        }).map((t) => (
+        }).map((t) => {
+          const tLogo = getTemplateLogo(t.id);
+          return (
           <button
             key={t.id}
             type="button"
             onClick={() => chooseTemplate(t)}
             className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer flex items-center gap-2.5"
           >
-            <span className="w-6 h-6 rounded-md bg-[var(--color-bg-secondary)] border border-[var(--color-border-subtle)] flex items-center justify-center text-[11px] font-bold text-[var(--color-text-secondary)] shrink-0">
-              {t.label.charAt(0)}
-            </span>
+            {tLogo ? (
+              <ProviderLogo def={tLogo} className="w-6 h-6 shrink-0" />
+            ) : (
+              <span className="w-6 h-6 rounded-md bg-[var(--color-bg-secondary)] border border-[var(--color-border-subtle)] flex items-center justify-center text-[11px] font-bold text-[var(--color-text-secondary)] shrink-0">
+                {t.label.charAt(0)}
+              </span>
+            )}
             <span className="min-w-0 flex-1">
               <span className="block text-[13px] font-medium text-[var(--color-text-primary)] truncate">{t.label}</span>
               <span className="block text-[11px] text-[var(--color-text-tertiary)] truncate">{t.description}</span>
             </span>
           </button>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
