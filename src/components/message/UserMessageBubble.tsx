@@ -243,24 +243,6 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
             className="flex w-full justify-end my-2.5 sm:my-4 px-3 sm:px-0 group/msg"
         >
             <div className="flex flex-col items-end max-w-[85%] sm:max-w-[70%] relative">
-                {!isEditing && (
-                    <button
-                        type="button"
-                        onClick={handleOpenUndo}
-                        className={cn(
-                            'absolute -top-3.5 right-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)]/80 bg-[var(--color-bg-elevated)]/85 px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-text-secondary)] backdrop-blur-md transition-[opacity,color,background-color,border-color] duration-150 hover:border-[var(--color-border-strong)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] cursor-pointer select-none',
-                            undoOpen
-                                ? 'opacity-100'
-                                : 'opacity-0 group-hover/msg:opacity-100 focus-visible:opacity-100 max-lg:opacity-100'
-                        )}
-                        aria-expanded={undoOpen}
-                        aria-label="Undo to this point"
-                    >
-                        <Undo2 size={11} strokeWidth={2} className="shrink-0" />
-                        <span>Undo to this point</span>
-                    </button>
-                )}
-
                 <div className={cn(
                     "rounded-2xl sm:rounded-3xl bg-[var(--color-bg-secondary)] text-[var(--color-text-primary)] overflow-hidden w-fit max-w-full",
                     attachmentEntries.length > 0 && "min-w-[260px] sm:min-w-[360px]"
@@ -426,6 +408,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
                         <button
                             type="button"
                             onClick={handleOpenUndo}
+                            aria-expanded={undoOpen}
                             className="p-1.5 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-secondary)] rounded-md transition-all active:scale-90 cursor-pointer"
                             title="Undo to this point"
                             aria-label="Undo to this point"

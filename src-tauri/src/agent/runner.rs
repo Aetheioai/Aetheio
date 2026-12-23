@@ -6,18 +6,23 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 
+use super::browser::BrowserManager;
 use super::checkpoints::CheckpointManager;
+use super::doctor::run_doctor_checks;
 use super::guard::{is_mutating_tool, is_workspace_tool, GuardPreCheck, ToolGuard, TOOL_BUDGET_LIMIT, TOOL_BUDGET_WARNING};
 use super::mcp::McpManager;
+use super::memory::{execute_memory_search, format_project_notes_block};
 use super::permission::{PermissionCheckRequest, PermissionCheckResult, PermissionGate};
+use super::prompt::layers::ProjectMemorySource;
 use super::prompt::{
-    build_turn_git_status, compose_system_prompt, deduplicate_loaded_context,
-    prepare_compaction_transcript, PromptMcpServer,
+    build_turn_git_status, deduplicate_loaded_context, prepare_compaction_transcript,
+    PromptComposer, PromptContext, PromptMcpServer,
 };
 use super::provider::{
     complete_simple_text, stream_completion, ProviderStreamEvent, StreamCompletionParams,
 };
 use super::storage::SessionStorage;
+use super::subagent::{run_delegated_tasks, DelegateTaskContext};
 use super::tools::{
     execute_native_tool, native_tool_definitions, normalize_tool_call, ExecuteToolRequest,
     ProcessManager, ToolBridge,
@@ -634,6 +639,7 @@ pub struct RunTurnArgs {
     pub process_mgr: Arc<ProcessManager>,
     pub mcp_mgr: Arc<McpManager>,
     pub checkpoint_mgr: Arc<CheckpointManager>,
+    pub browser_mgr: Arc<BrowserManager>,
     pub storage: Arc<Mutex<SessionStorage>>,
     pub turn_id: String,
     pub input: PiTurnInput,
@@ -650,6 +656,7 @@ struct TurnInnerContext<'a> {
     process_mgr: &'a ProcessManager,
     mcp_mgr: &'a McpManager,
     checkpoint_mgr: &'a CheckpointManager,
+    browser_mgr: &'a BrowserManager,
     storage: Arc<Mutex<SessionStorage>>,
     turn_id: &'a str,
     input: &'a PiTurnInput,
@@ -666,6 +673,7 @@ pub async fn run_turn(args: RunTurnArgs) {
         process_mgr,
         mcp_mgr,
         checkpoint_mgr,
+        browser_mgr,
         storage,
         turn_id,
         input,
@@ -691,6 +699,7 @@ pub async fn run_turn(args: RunTurnArgs) {
                 process_mgr: &process_mgr,
                 mcp_mgr: &mcp_mgr,
                 checkpoint_mgr: &checkpoint_mgr,
+                browser_mgr: &browser_mgr,
                 storage,
                 turn_id: &turn_id,
                 input: &input,
@@ -737,6 +746,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
         process_mgr,
         mcp_mgr,
         checkpoint_mgr,
+        browser_mgr,
         storage,
         turn_id,
         input,
@@ -758,7 +768,26 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             tool_names: s.tool_names,
         })
         .collect();
-    let system_prompt = compose_system_prompt(input, &mcp_prompt_servers);
+    let workspace_root = input
+        .native_env
+        .as_ref()
+        .and_then(|e| e.workspace_root.as_deref());
+    let project_notes_block = app.path().app_data_dir().ok().and_then(|data_dir| {
+        let pid = workspace_root.unwrap_or("global");
+        format_project_notes_block(&data_dir, pid).or_else(|| {
+            if pid != "global" {
+                format_project_notes_block(&data_dir, "global")
+            } else {
+                None
+            }
+        })
+    });
+    let prompt_ctx = PromptContext::from_input(input, &mcp_prompt_servers);
+    let mut composer = PromptComposer::default_desktop();
+    if let Some(content) = project_notes_block {
+        composer.register(ProjectMemorySource { content });
+    }
+    let system_prompt = composer.compose(&prompt_ctx);
     let allow_commands = input
         .native_env
         .as_ref()
@@ -773,10 +802,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
     let reasoning = input.reasoning_level.unwrap_or(ReasoningLevel::Auto);
     let mode = input.permission_mode.unwrap_or(PermissionMode::RequestReview);
     permission_gate.set_session_mode(Some(app), &input.session_id, mode).await;
-    let workspace_root = input
-        .native_env
-        .as_ref()
-        .and_then(|e| e.workspace_root.as_deref());
 
     if let Some(root) = workspace_root {
         if let Ok(data_dir) = app.path().app_data_dir() {
@@ -1364,31 +1389,90 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                     }
                                 }
                                 PermissionCheckResult::Allowed { allow_external } => {
-                                    let carried = if guard.is_carried_files_cleared().await {
-                                        None
-                                    } else {
-                                        input.carried_context.as_ref().map(|c| &c.files)
-                                    };
-
-                                    if is_workspace_tool(&tool_name) {
-                                        if is_mutating_tool(&tool_name) {
-                                            let _w = guard.barrier().write().await;
-                                            execute_native_tool(ExecuteToolRequest {
-                                                app: Some(app),
+                                    if tool_name == "browser_action" {
+                                        browser_mgr.execute_action(&args, cancel).await
+                                    } else if tool_name == "delegate_task" {
+                                        run_delegated_tasks(
+                                            DelegateTaskContext {
+                                                client: http_client,
+                                                route: &route,
+                                                reasoning,
                                                 tool_bridge,
                                                 process_mgr,
                                                 session_id: &input.session_id,
-                                                tool_name: &tool_name,
-                                                args: &args,
                                                 workspace_root,
-                                                allow_commands,
                                                 allow_external,
-                                                carried_files: carried,
                                                 cancel,
-                                            })
-                                            .await
+                                            },
+                                            &args,
+                                        )
+                                        .await
+                                    } else if tool_name == "memory_search" {
+                                        match app.path().app_data_dir() {
+                                            Ok(data_dir) => execute_memory_search(&data_dir, &args),
+                                            Err(e) => super::types::ToolExecutionResult {
+                                                text: format!("Failed to resolve app data dir: {e}"),
+                                                is_error: true,
+                                                ..Default::default()
+                                            },
+                                        }
+                                    } else if tool_name == "doctor" {
+                                        let report = run_doctor_checks().await;
+                                        let text = serde_json::to_string_pretty(&report)
+                                            .unwrap_or_else(|e| format!("Failed to serialize doctor report: {e}"));
+                                        super::types::ToolExecutionResult {
+                                            text,
+                                            is_error: !report.ok,
+                                            ui_summary: Some(format!(
+                                                "{}/{} checks passed",
+                                                report.checks.iter().filter(|c| c.passed).count(),
+                                                report.checks.len()
+                                            )),
+                                            made_progress: Some(true),
+                                            ..Default::default()
+                                        }
+                                    } else {
+                                        let carried = if guard.is_carried_files_cleared().await {
+                                            None
                                         } else {
-                                            let _r = guard.barrier().read().await;
+                                            input.carried_context.as_ref().map(|c| &c.files)
+                                        };
+
+                                        if is_workspace_tool(&tool_name) {
+                                            if is_mutating_tool(&tool_name) {
+                                                let _w = guard.barrier().write().await;
+                                                execute_native_tool(ExecuteToolRequest {
+                                                    app: Some(app),
+                                                    tool_bridge,
+                                                    process_mgr,
+                                                    session_id: &input.session_id,
+                                                    tool_name: &tool_name,
+                                                    args: &args,
+                                                    workspace_root,
+                                                    allow_commands,
+                                                    allow_external,
+                                                    carried_files: carried,
+                                                    cancel,
+                                                })
+                                                .await
+                                            } else {
+                                                let _r = guard.barrier().read().await;
+                                                execute_native_tool(ExecuteToolRequest {
+                                                    app: Some(app),
+                                                    tool_bridge,
+                                                    process_mgr,
+                                                    session_id: &input.session_id,
+                                                    tool_name: &tool_name,
+                                                    args: &args,
+                                                    workspace_root,
+                                                    allow_commands,
+                                                    allow_external,
+                                                    carried_files: carried,
+                                                    cancel,
+                                                })
+                                                .await
+                                            }
+                                        } else {
                                             execute_native_tool(ExecuteToolRequest {
                                                 app: Some(app),
                                                 tool_bridge,
@@ -1404,21 +1488,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                             })
                                             .await
                                         }
-                                    } else {
-                                        execute_native_tool(ExecuteToolRequest {
-                                            app: Some(app),
-                                            tool_bridge,
-                                            process_mgr,
-                                            session_id: &input.session_id,
-                                            tool_name: &tool_name,
-                                            args: &args,
-                                            workspace_root,
-                                            allow_commands,
-                                            allow_external,
-                                            carried_files: carried,
-                                            cancel,
-                                        })
-                                        .await
                                     }
                                 }
                             }

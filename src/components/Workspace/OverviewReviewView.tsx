@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import {
   Check,
   ChevronDown,
@@ -6,10 +7,15 @@ import {
   Copy,
   ExternalLink,
   FileDiff,
+  Loader2,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { isTauriRuntime } from '../../services/native/bridge';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { copyText } from '../../utils/clipboard';
+import { useToast } from '../ui/Toast';
 import { WorkspaceDiffViewer } from './WorkspaceDiffViewer';
 import {
   FileIcon,
@@ -19,6 +25,7 @@ import {
 } from './workspaceHelpers';
 
 interface OverviewReviewViewProps {
+  sessionId?: string | null;
   changes: UnifiedChangeItem[];
   loadingDiffPaths?: Record<string, boolean>;
   hasFileInTree: (path: string) => boolean;
@@ -57,11 +64,25 @@ const ReviewAccordionItem = memo<{
   expanded: boolean;
   isDiffLoading: boolean;
   canOpenFile: boolean;
+  canRevert: boolean;
   showSourceTag: boolean;
   onToggle: (path: string) => void;
   onOpenFile: (path: string, initialView?: 'source' | 'diff') => void;
-}>(({ item, expanded, isDiffLoading, canOpenFile, showSourceTag, onToggle, onOpenFile }) => {
+  onRevertFile: (path: string) => Promise<void>;
+}>(({
+  item,
+  expanded,
+  isDiffLoading,
+  canOpenFile,
+  canRevert,
+  showSourceTag,
+  onToggle,
+  onOpenFile,
+  onRevertFile,
+}) => {
   const [copiedPath, setCopiedPath] = useState(false);
+  const [confirmRevert, setConfirmRevert] = useState(false);
+  const [isReverting, setIsReverting] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -69,6 +90,15 @@ const ReviewAccordionItem = memo<{
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!confirmRevert) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setConfirmRevert(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmRevert]);
 
   const marker = changeMarker(item.kind);
   const label = changeKindLabel(item.kind);
@@ -80,6 +110,18 @@ const ReviewAccordionItem = memo<{
       setCopiedPath(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedPath(false), 1600);
+    }
+  };
+
+  const handleConfirmRevert = async (event: React.MouseEvent) => {
+    event.stopPropagation();
+    if (isReverting) return;
+    setIsReverting(true);
+    try {
+      await onRevertFile(item.path);
+      setConfirmRevert(false);
+    } finally {
+      setIsReverting(false);
     }
   };
 
@@ -172,6 +214,27 @@ const ReviewAccordionItem = memo<{
             {copiedPath ? <Check size={11.5} strokeWidth={2} /> : <Copy size={11} strokeWidth={1.8} />}
           </button>
 
+          {canRevert && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmRevert((open) => !open);
+              }}
+              title={`Revert ${item.path}`}
+              aria-label={`Revert ${item.path}`}
+              aria-expanded={confirmRevert}
+              className={cn(
+                'w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-border-strong)]',
+                confirmRevert
+                  ? 'text-red-600 dark:text-red-400 bg-red-500/10'
+                  : 'text-[var(--color-text-tertiary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10'
+              )}
+            >
+              <RotateCcw size={11.5} strokeWidth={1.8} />
+            </button>
+          )}
+
           {canOpenFile && (
             <button
               type="button"
@@ -185,6 +248,40 @@ const ReviewAccordionItem = memo<{
           )}
         </div>
       </div>
+
+      {confirmRevert && (
+        <div
+          role="region"
+          aria-label={`Confirm revert ${name}`}
+          className="flex items-center justify-between gap-2 border-t border-[var(--color-border-subtle)]/60 bg-[var(--color-bg-secondary)]/35 px-3 py-1.5 text-[11px]"
+        >
+          <span className="truncate text-[var(--color-text-secondary)]">
+            Revert <span className="font-medium text-[var(--color-text-primary)]">{name}</span>?
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isReverting}
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmRevert(false);
+              }}
+              className="rounded px-2 py-0.5 text-[10.5px] font-medium text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isReverting}
+              onClick={(e) => void handleConfirmRevert(e)}
+              className="inline-flex items-center gap-1 rounded bg-red-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-red-700 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              {isReverting && <Loader2 size={10} className="animate-spin" />}
+              Revert
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Diff lines are only parsed & mounted while expanded so long edits stay lag-free. */}
       {expanded && (
@@ -212,6 +309,7 @@ const ReviewAccordionItem = memo<{
 });
 
 export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
+  sessionId,
   changes,
   loadingDiffPaths,
   hasFileInTree,
@@ -220,8 +318,36 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
   onRefresh,
   isRefreshing = false,
 }) => {
+  const { showToast } = useToast();
+  const storeSessionId = useWorkspaceStore((state) => state.activeSessionId);
+  const activeSessionId = sessionId ?? storeSessionId;
+  const canRevert = isTauriRuntime() && Boolean(activeSessionId);
   const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+
+  const handleRevertFile = useCallback(
+    async (relativePath: string) => {
+      if (!activeSessionId || !isTauriRuntime()) return;
+      try {
+        await invoke('native_git_revert_file', {
+          sessionId: activeSessionId,
+          relativePath,
+        });
+        const { name } = splitPath(relativePath);
+        showToast(`Reverted ${name}`, 'check_circle');
+        onRefresh();
+      } catch (err) {
+        const message =
+          typeof err === 'string' && err.trim()
+            ? err.trim()
+            : err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : 'Could not revert file.';
+        showToast(message, 'error');
+      }
+    },
+    [activeSessionId, onRefresh, showToast]
+  );
 
   const sourceCounts = useMemo(() => {
     let session = 0;
@@ -418,9 +544,11 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
               expanded={Boolean(expandedPaths[item.path])}
               isDiffLoading={Boolean(loadingDiffPaths?.[item.path])}
               canOpenFile={item.kind !== 'deleted' && hasFileInTree(item.path)}
+              canRevert={canRevert}
               showSourceTag={sourceCounts.hasBoth && sourceFilter === 'all'}
               onToggle={togglePath}
               onOpenFile={onOpenFile}
+              onRevertFile={handleRevertFile}
             />
           ))
         )}

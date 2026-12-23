@@ -1,13 +1,16 @@
+pub mod browser;
 pub mod checkpoints;
 pub mod doctor;
 pub mod edit;
 pub mod guard;
 pub mod mcp;
+pub mod memory;
 pub mod permission;
 pub mod prompt;
 pub mod provider;
 pub mod runner;
 pub mod storage;
+pub mod subagent;
 pub mod tools;
 pub mod types;
 
@@ -19,6 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use browser::BrowserManager;
 use checkpoints::CheckpointManager;
 use mcp::McpManager;
 use permission::PermissionGate;
@@ -40,6 +44,7 @@ pub struct AgentManager {
     process_mgr: Arc<ProcessManager>,
     pub mcp_mgr: Arc<McpManager>,
     pub checkpoint_mgr: Arc<CheckpointManager>,
+    pub browser_mgr: Arc<BrowserManager>,
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<SessionStorage>>>>>,
 }
 
@@ -64,6 +69,7 @@ impl AgentManager {
             process_mgr: Arc::new(ProcessManager::new()),
             mcp_mgr: Arc::new(McpManager::new()),
             checkpoint_mgr: Arc::new(CheckpointManager::new()),
+            browser_mgr: Arc::new(BrowserManager::new()),
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -103,6 +109,7 @@ impl AgentManager {
     pub async fn abort_all(&self) {
         self.coordinator.abort_all().await;
         self.process_mgr.stop_all().await;
+        self.browser_mgr.close().await;
         self.mcp_mgr.disconnect_all().await;
     }
 }
@@ -149,6 +156,7 @@ pub async fn agent_run_turn(
     let process_mgr = Arc::clone(&state.process_mgr);
     let mcp_mgr = Arc::clone(&state.mcp_mgr);
     let checkpoint_mgr = Arc::clone(&state.checkpoint_mgr);
+    let browser_mgr = Arc::clone(&state.browser_mgr);
 
     tokio::spawn(async move {
         let mut done_guard = TurnDoneGuard {
@@ -166,6 +174,7 @@ pub async fn agent_run_turn(
             process_mgr,
             mcp_mgr,
             checkpoint_mgr,
+            browser_mgr,
             storage,
             turn_id,
             input,

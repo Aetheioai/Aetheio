@@ -334,6 +334,30 @@ impl PromptSource for ProjectProtocolSource {
     }
 }
 
+pub struct ProjectMemorySource {
+    pub content: String,
+}
+
+impl PromptSource for ProjectMemorySource {
+    fn id(&self) -> &'static str {
+        "project_memory"
+    }
+
+    fn build(&self, _ctx: &PromptContext<'_>) -> Option<PromptBlock> {
+        let trimmed = self.content.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(PromptBlock {
+            id: self.id(),
+            tag: "project_memory",
+            tier: CacheTier::SessionStable,
+            priority: 55,
+            content: trimmed.to_string(),
+        })
+    }
+}
+
 pub struct FenceSafetySource;
 
 impl PromptSource for FenceSafetySource {

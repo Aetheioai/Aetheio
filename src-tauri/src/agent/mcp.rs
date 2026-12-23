@@ -1019,6 +1019,9 @@ impl McpManager {
                 continue;
             }
             if let Err(err) = self.connect_server(&config).await {
+                if let Ok(mut errs) = self.errors.write() {
+                    errs.insert(config.id.clone(), err.clone());
+                }
                 eprintln!(
                     "[mcp] Auto-connect failed for '{}' ({}): {err}",
                     config.name, config.id
@@ -1105,7 +1108,12 @@ impl McpManager {
     }
 
     pub async fn connect_server(&self, config: &McpServerConfig) -> Result<McpServerSummary, String> {
-        validate_config(config)?;
+        if let Err(err) = validate_config(config) {
+            if let Ok(mut errs) = self.errors.write() {
+                errs.insert(config.id.clone(), err.clone());
+            }
+            return Err(err);
+        }
         self.disconnect_server(&config.id).await;
 
         let conn_res = async {
@@ -1382,6 +1390,28 @@ pub async fn mcp_list_tools(state: State<'_, AgentManager>) -> Result<Vec<McpToo
     Ok(state.mcp_mgr.list_tool_infos())
 }
 
+#[tauri::command]
+pub async fn mcp_reconnect_all(
+    app: AppHandle,
+    state: State<'_, AgentManager>,
+) -> Result<Vec<McpServerSummary>, String> {
+    let data_dir = app_data_dir(&app)?;
+    let configs = load_mcp_configs(&data_dir)?;
+    let mut summaries = Vec::with_capacity(configs.len());
+    for cfg in &configs {
+        if cfg.enabled {
+            state.mcp_mgr.disconnect_server(&cfg.id).await;
+            match state.mcp_mgr.connect_server(cfg).await {
+                Ok(summary) => summaries.push(summary),
+                Err(_) => summaries.push(state.mcp_mgr.summarize_server(cfg).await),
+            }
+        } else {
+            summaries.push(state.mcp_mgr.summarize_server(cfg).await);
+        }
+    }
+    Ok(summaries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1582,5 +1612,40 @@ mod tests {
         assert_eq!(contexts[1].id, "z-id");
         assert_eq!(contexts[1].instructions.as_deref(), Some("Zeta hint"));
         assert_eq!(contexts[1].tool_names, vec!["mcp__z-id__tool_b"]);
+    }
+
+    #[tokio::test]
+    async fn failed_connect_error_is_retained_in_summarize_server() {
+        let mgr = McpManager::new();
+        let bad_cfg = McpServerConfig {
+            id: "bad-srv".to_string(),
+            name: "Broken".to_string(),
+            enabled: true,
+            transport: McpTransport::Stdio {
+                command: "__nonexistent_aetheio_mcp_bin__".to_string(),
+                args: vec![],
+                env: HashMap::new(),
+                cwd: None,
+            },
+        };
+
+        let err = mgr.connect_server(&bad_cfg).await.unwrap_err();
+        let summary = mgr.summarize_server(&bad_cfg).await;
+        assert_eq!(summary.status, "error");
+        assert_eq!(summary.error.as_deref(), Some(err.as_str()));
+
+        let invalid_cfg = McpServerConfig {
+            id: "inv-srv".to_string(),
+            name: "Invalid".to_string(),
+            enabled: true,
+            transport: McpTransport::Http {
+                url: "ftp://example.com".to_string(),
+                headers: HashMap::new(),
+            },
+        };
+        let inv_err = mgr.connect_server(&invalid_cfg).await.unwrap_err();
+        let inv_summary = mgr.summarize_server(&invalid_cfg).await;
+        assert_eq!(inv_summary.status, "error");
+        assert_eq!(inv_summary.error.as_deref(), Some(inv_err.as_str()));
     }
 }

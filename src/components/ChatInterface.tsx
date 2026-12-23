@@ -19,6 +19,7 @@ import { useCssPresence } from '../hooks/useCssPresence';
 
 import { ChatInput } from './Chat/ChatInput';
 import { useChatStore } from '../store/useChatStore';
+import { dbService } from '../services/supabaseService';
 import { useToast } from './ui/Toast';
 import { capExtractedText, extractDocxText, extractPdfText, resizeImage } from '../utils/attachmentProcessing';
 import { extractWorkbookText } from '../services/workspace/previewExcel';
@@ -211,14 +212,21 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({
             const current = messagesRef.current;
             const targetIdx = current.findIndex((m) => m.id === detail.messageId);
             if (targetIdx === -1) return;
-            const idsToHide = current.slice(targetIdx).map((m) => m.id);
+            const idsToDelete = current.slice(targetIdx).map((m) => m.id);
             setHiddenUndoIds((prev) => {
                 const next = new Set(prev);
-                for (const id of idsToHide) next.add(id);
+                for (const id of idsToDelete) next.add(id);
                 return next;
             });
             setInput(detail.text ?? '');
             window.setTimeout(() => textareaRef.current?.focus(), 60);
+
+            const targetSessionId = detail.sessionId || activeChatIdRef.current || null;
+            if (targetSessionId) {
+                for (const id of idsToDelete) {
+                    void dbService.deleteMessage(targetSessionId, id).catch(() => {});
+                }
+            }
         };
         window.addEventListener('aetheio-undo-to-message', onUndoToMessage);
         return () => window.removeEventListener('aetheio-undo-to-message', onUndoToMessage);

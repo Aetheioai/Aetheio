@@ -25,6 +25,7 @@ import {
 } from '../ui/ToolMotionIcons';
 import { ThinkingIndicator } from '../ui/ThinkingIndicator';
 import { MemoizedMarkdown } from './MemoizedMarkdown';
+import { useContextUsageStore, contextUsagePercent } from '../../store/useContextUsageStore';
 
 /** Inline `**bold**` / `` `code` `` inside reasoning, where it is lightweight. */
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -508,6 +509,10 @@ export const ThoughtProcess: React.FC<{
         const remembered = messageId ? trailFoldState.get(messageId) : undefined;
         return remembered ?? false;
     });
+    const [metricsOpen, setMetricsOpen] = useState(false);
+    const contextUsage = useContextUsageStore((state) =>
+        workspaceSessionId ? state.sessions[workspaceSessionId] : undefined
+    );
     const readerToggledRef = useRef(false);
     const signalRef = useRef<TrailSignal>({
         live: streaming,
@@ -688,6 +693,62 @@ export const ThoughtProcess: React.FC<{
           ? summarizeCompletedActivity(trailTools, durationLabel)
           : `Thought for ${durationLabel}`;
 
+    const metricsSummary = useMemo(() => {
+        if (streaming) return null;
+        const timedTools = trailTools
+            .map((tool) => {
+                const ms =
+                    tool.startedAt && tool.endedAt && tool.endedAt > tool.startedAt
+                        ? tool.endedAt - tool.startedAt
+                        : 0;
+                return { tool, ms };
+            })
+            .filter((entry) => entry.ms > 0)
+            .sort((a, b) => b.ms - a.ms)
+            .slice(0, 3);
+        const failedCount = trailTools.filter((t) => t.status === 'error').length;
+        const usagePct = contextUsagePercent(contextUsage);
+        const usedTokens = contextUsage && contextUsage.usedTokens > 0 ? contextUsage.usedTokens : null;
+        const windowTokens = contextUsage && contextUsage.windowTokens > 0 ? contextUsage.windowTokens : null;
+        const compacted = Boolean(
+            contextUsage?.compactedAt &&
+                startTime &&
+                contextUsage.compactedAt >= startTime - 5000 &&
+                (!endTime || contextUsage.compactedAt <= endTime + 15000)
+        );
+        const hasAny = timedTools.length > 0 || usedTokens !== null || compacted || failedCount > 0;
+        if (!hasAny) return null;
+        const formatTokens = (n: number) =>
+            n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+        const parts: string[] = [];
+        if (usedTokens !== null && windowTokens !== null) {
+            parts.push(`${formatTokens(usedTokens)} / ${formatTokens(windowTokens)} tokens`);
+        } else if (usedTokens !== null) {
+            parts.push(`${formatTokens(usedTokens)} tokens`);
+        }
+        if (usagePct !== null) {
+            parts.push(`${usagePct}% context`);
+        }
+        if (stepCount > 0) {
+            parts.push(`${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`);
+        }
+        if (failedCount > 0) {
+            parts.push(`${failedCount} failed`);
+        }
+        if (compacted) {
+            parts.push('compacted');
+        }
+        return {
+            label: parts.join(' · '),
+            timedTools,
+            compacted,
+            usedTokens,
+            windowTokens,
+            usagePct,
+            failedCount,
+        };
+    }, [streaming, trailTools, stepCount, contextUsage, startTime, endTime]);
+
     return (
         <div className="my-1.5 w-full max-w-full select-none">
             <button
@@ -787,6 +848,58 @@ export const ThoughtProcess: React.FC<{
                                             startTime={startTime}
                                             sessionId={workspaceSessionId}
                                         />
+                                    </div>
+                                )}
+                                {metricsSummary && (
+                                    <div className="mt-1.5 border-t border-[var(--color-border-subtle)]/55 pt-1.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => setMetricsOpen((open) => !open)}
+                                            aria-expanded={metricsOpen}
+                                            className="inline-flex w-fit max-w-full cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[11px] tabular-nums text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)] focus-visible:outline-none"
+                                        >
+                                            <ChevronRight
+                                                size={11}
+                                                className={cn(
+                                                    'shrink-0 transition-transform duration-150 motion-reduce:transition-none',
+                                                    metricsOpen && 'rotate-90'
+                                                )}
+                                            />
+                                            <span className="truncate">{metricsSummary.label}</span>
+                                        </button>
+                                        {metricsOpen && (
+                                            <div className="mt-1 space-y-1.5 pl-4 text-[11px] text-[var(--color-text-tertiary)] tabular-nums">
+                                                {metricsSummary.timedTools.length > 0 && (
+                                                    <div className="space-y-0.5">
+                                                        <div className="text-[10.5px] font-medium text-[var(--color-text-secondary)]">
+                                                            Slowest steps
+                                                        </div>
+                                                        {metricsSummary.timedTools.map(({ tool, ms }, idx) => {
+                                                            const meta = describeToolCall(tool);
+                                                            return (
+                                                                <div
+                                                                    key={tool.id || `${tool.name}-${idx}`}
+                                                                    className="flex items-center justify-between gap-4 max-w-[360px]"
+                                                                >
+                                                                    <span className="truncate">
+                                                                        {meta.label}
+                                                                        {meta.detail ? ` — ${meta.detail}` : ''}
+                                                                    </span>
+                                                                    <span className="shrink-0">
+                                                                        {formatElapsedSeconds(ms / 1000)}
+                                                                    </span>
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {metricsSummary.compacted && (
+                                                    <div className="text-[10.5px] text-[var(--color-text-secondary)]">
+                                                        Context compacted during this turn
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                             </div>

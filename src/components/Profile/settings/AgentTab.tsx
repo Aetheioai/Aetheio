@@ -69,6 +69,30 @@ interface McpServerSummary {
   error?: string | null;
 }
 
+interface MemoryNote {
+  id: string;
+  projectId: string;
+  title: string;
+  content: string;
+  updatedAt?: number | string | null;
+}
+
+interface NoteFormState {
+  editingId: string | null;
+  projectId: string;
+  title: string;
+  content: string;
+}
+
+const DEFAULT_MEMORY_PROJECT_ID = 'default';
+
+const EMPTY_NOTE_FORM: NoteFormState = {
+  editingId: null,
+  projectId: DEFAULT_MEMORY_PROJECT_ID,
+  title: '',
+  content: '',
+};
+
 interface ServerFormState {
   editingId: string | null;
   name: string;
@@ -200,11 +224,20 @@ export const AgentTab: React.FC = () => {
   const [servers, setServers] = useState<McpServerSummary[]>([]);
   const [isLoadingServers, setIsLoadingServers] = useState(false);
   const [serversError, setServersError] = useState<string | null>(null);
+  const [isReconnectingAll, setIsReconnectingAll] = useState(false);
   const [busyServerIds, setBusyServerIds] = useState<Record<string, boolean>>({});
 
   const [form, setForm] = useState<ServerFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSavingServer, setIsSavingServer] = useState(false);
+
+  const [notes, setNotes] = useState<MemoryNote[]>([]);
+  const [isLoadingNotes, setIsLoadingNotes] = useState(false);
+  const [notesError, setNotesError] = useState<string | null>(null);
+  const [noteForm, setNoteForm] = useState<NoteFormState | null>(null);
+  const [noteFormError, setNoteFormError] = useState<string | null>(null);
+  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [busyNoteIds, setBusyNoteIds] = useState<Record<string, boolean>>({});
 
   const loadServers = useCallback(async () => {
     if (!isDesktop) return;
@@ -220,9 +253,24 @@ export const AgentTab: React.FC = () => {
     }
   }, [isDesktop]);
 
+  const loadNotes = useCallback(async () => {
+    if (!isDesktop) return;
+    setIsLoadingNotes(true);
+    setNotesError(null);
+    try {
+      const list = await invoke<MemoryNote[]>('memory_list_notes', { projectId: null });
+      setNotes(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setNotesError(getErrorMessage(err, 'Could not load notes.'));
+    } finally {
+      setIsLoadingNotes(false);
+    }
+  }, [isDesktop]);
+
   useEffect(() => {
     void loadServers();
-  }, [loadServers]);
+    void loadNotes();
+  }, [loadServers, loadNotes]);
 
   const handleRunDoctor = async () => {
     if (!isDesktop || isRunningDoctor) return;
@@ -384,6 +432,102 @@ export const AgentTab: React.FC = () => {
     }
   };
 
+  const handleReconnectAll = async () => {
+    if (!isDesktop || isReconnectingAll) return;
+    setIsReconnectingAll(true);
+    setServersError(null);
+    try {
+      const updated = await invoke<McpServerSummary[]>('mcp_reconnect_all');
+      const next = Array.isArray(updated) ? updated : [];
+      setServers(next);
+      const failedCount = next.filter((s) => s.enabled && (s.status === 'error' || Boolean(s.error))).length;
+      if (failedCount > 0) {
+        showToast(`Reconnected with ${failedCount} ${failedCount === 1 ? 'error' : 'errors'}.`, 'error');
+      } else {
+        showToast('Reconnected MCP servers.', 'success');
+      }
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Could not reconnect servers.'), 'error');
+      void loadServers();
+    } finally {
+      setIsReconnectingAll(false);
+    }
+  };
+
+  const openAddNoteForm = () => {
+    setNoteForm({ ...EMPTY_NOTE_FORM });
+    setNoteFormError(null);
+  };
+
+  const openEditNoteForm = (note: MemoryNote) => {
+    setNoteForm({
+      editingId: note.id,
+      projectId: note.projectId || DEFAULT_MEMORY_PROJECT_ID,
+      title: note.title,
+      content: note.content,
+    });
+    setNoteFormError(null);
+  };
+
+  const closeNoteForm = () => {
+    setNoteForm(null);
+    setNoteFormError(null);
+  };
+
+  const handleSaveNote = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!noteForm || !isDesktop || isSavingNote) return;
+    const title = noteForm.title.trim();
+    const content = noteForm.content.trim();
+    if (!title) {
+      setNoteFormError('Enter a title for this note.');
+      return;
+    }
+    if (!content) {
+      setNoteFormError('Enter note content.');
+      return;
+    }
+    setIsSavingNote(true);
+    setNoteFormError(null);
+    try {
+      await invoke<MemoryNote>('memory_save_note', {
+        projectId: noteForm.projectId || DEFAULT_MEMORY_PROJECT_ID,
+        id: noteForm.editingId,
+        title,
+        content,
+      });
+      closeNoteForm();
+      await loadNotes();
+      showToast(noteForm.editingId ? 'Note updated.' : 'Note saved.', 'success');
+    } catch (err) {
+      setNoteFormError(getErrorMessage(err, 'Could not save note.'));
+    } finally {
+      setIsSavingNote(false);
+    }
+  };
+
+  const handleDeleteNote = (note: MemoryNote) => {
+    ask({
+      title: `Delete "${note.title}"?`,
+      message: 'This removes the saved note from this device.',
+      type: 'danger',
+      confirmText: 'Delete note',
+      onConfirm: async () => {
+        setBusyNoteIds((prev) => ({ ...prev, [note.id]: true }));
+        try {
+          await invoke('memory_delete_note', { id: note.id });
+          setNotes((prev) => prev.filter((item) => item.id !== note.id));
+          if (noteForm?.editingId === note.id) closeNoteForm();
+          showToast('Note deleted.', 'success');
+        } catch (err) {
+          showToast(getErrorMessage(err, 'Could not delete note.'), 'error');
+        } finally {
+          setBusyNoteIds((prev) => ({ ...prev, [note.id]: false }));
+        }
+      },
+    });
+  };
+
   const handleDeleteServer = (server: McpServerSummary) => {
     ask({
       title: `Remove "${server.name}"?`,
@@ -525,10 +669,23 @@ export const AgentTab: React.FC = () => {
           description="Connect external tools using local stdio processes or HTTP endpoints."
           meta={
             isDesktop && !form ? (
-              <button type="button" onClick={openAddForm} className={stBtn}>
-                <Plus size={13} />
-                Add server
-              </button>
+              <div className="flex items-center gap-2">
+                {servers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleReconnectAll()}
+                    disabled={isReconnectingAll}
+                    className={stBtn}
+                  >
+                    <RefreshCw size={13} className={cn(isReconnectingAll && 'animate-spin')} />
+                    {isReconnectingAll ? 'Reconnecting…' : 'Reconnect all'}
+                  </button>
+                )}
+                <button type="button" onClick={openAddForm} className={stBtn}>
+                  <Plus size={13} />
+                  Add server
+                </button>
+              </div>
             ) : !isDesktop ? (
               <StatusPill>Desktop only</StatusPill>
             ) : null
@@ -751,7 +908,8 @@ export const AgentTab: React.FC = () => {
                 ) : (
                   servers.map((server) => {
                     const status = getServerStatus(server);
-                    const isBusy = Boolean(busyServerIds[server.id]);
+                    const hasError = status === 'error' || Boolean(server.error);
+                    const isBusy = Boolean(busyServerIds[server.id]) || isReconnectingAll;
                     return (
                       <div
                         key={server.id}
@@ -763,9 +921,9 @@ export const AgentTab: React.FC = () => {
                               <span
                                 className={cn(
                                   'h-2 w-2 shrink-0 rounded-full',
-                                  status === 'connected' && 'bg-[var(--st-pos)]',
-                                  status === 'error' && 'bg-[var(--st-neg)]',
-                                  status === 'disconnected' && 'bg-[var(--st-line)]'
+                                  hasError && 'bg-[var(--st-neg)]',
+                                  !hasError && status === 'connected' && 'bg-[var(--st-pos)]',
+                                  !hasError && status === 'disconnected' && 'bg-[var(--st-line)]'
                                 )}
                                 aria-hidden="true"
                               />
@@ -778,10 +936,10 @@ export const AgentTab: React.FC = () => {
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-3 pl-4 text-[12px] text-[var(--st-muted)]">
                               <span>
-                                {status === 'connected'
-                                  ? 'Connected'
-                                  : status === 'error'
-                                    ? 'Error'
+                                {hasError
+                                  ? 'Error'
+                                  : status === 'connected'
+                                    ? 'Connected'
                                     : 'Disconnected'}
                               </span>
                               {status === 'connected' && (
@@ -842,6 +1000,163 @@ export const AgentTab: React.FC = () => {
               <SettingsNote>
                 Saved credentials stay on this device and are never displayed in the server list.
               </SettingsNote>
+            </div>
+          )}
+        </SettingsSection>
+
+        <SettingsSection
+          title="Memory"
+          description="Keep short local notes for preferences and project context. Stored on this device."
+          meta={
+            isDesktop && !noteForm ? (
+              <button type="button" onClick={openAddNoteForm} className={stBtn}>
+                <Plus size={13} />
+                Add note
+              </button>
+            ) : !isDesktop ? (
+              <StatusPill>Desktop only</StatusPill>
+            ) : null
+          }
+        >
+          {!isDesktop ? (
+            <SettingsPanel>
+              <p className="text-[13px] leading-[1.55] text-[var(--st-muted)]">
+                Available in desktop app.
+              </p>
+            </SettingsPanel>
+          ) : (
+            <div className="space-y-4">
+              {noteForm && (
+                <SettingsPanel>
+                  <form onSubmit={(e) => void handleSaveNote(e)} className="space-y-4">
+                    <h3 className="text-[14px] font-medium text-[var(--st-ink)]">
+                      {noteForm.editingId ? 'Edit note' : 'Add note'}
+                    </h3>
+
+                    <SettingsField label="Title" htmlFor="memory-note-title">
+                      <input
+                        id="memory-note-title"
+                        type="text"
+                        value={noteForm.title}
+                        onChange={(e) =>
+                          setNoteForm((prev) => (prev ? { ...prev, title: e.target.value } : prev))
+                        }
+                        placeholder="Preferred test command"
+                        className={cn(stField, 'h-9')}
+                        autoFocus
+                      />
+                    </SettingsField>
+
+                    <SettingsField label="Content" htmlFor="memory-note-content">
+                      <textarea
+                        id="memory-note-content"
+                        rows={4}
+                        value={noteForm.content}
+                        onChange={(e) =>
+                          setNoteForm((prev) => (prev ? { ...prev, content: e.target.value } : prev))
+                        }
+                        placeholder="Write concise guidance or facts to keep handy."
+                        className={cn(stField, 'resize-y py-2 text-[13px] leading-[1.55]')}
+                      />
+                    </SettingsField>
+
+                    {noteFormError && (
+                      <p className="text-[12.5px] leading-[1.5] text-[var(--st-neg-ink)]">
+                        {noteFormError}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 border-t border-[var(--st-rule)] pt-4">
+                      <button
+                        type="button"
+                        onClick={closeNoteForm}
+                        disabled={isSavingNote}
+                        className={stBtn}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSavingNote}
+                        className={stBtnPrimary}
+                      >
+                        {isSavingNote && <Loader2 size={13} className="animate-spin" />}
+                        {isSavingNote ? 'Saving…' : 'Save note'}
+                      </button>
+                    </div>
+                  </form>
+                </SettingsPanel>
+              )}
+
+              {notesError && (
+                <SettingsPanel className="border-[var(--st-neg)]/35">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[13px] text-[var(--st-neg-ink)]">{notesError}</p>
+                    <button type="button" onClick={() => void loadNotes()} className={stAction}>
+                      Retry
+                    </button>
+                  </div>
+                </SettingsPanel>
+              )}
+
+              <SettingsPanel flush>
+                {isLoadingNotes && notes.length === 0 ? (
+                  <div className="flex items-center gap-2 px-5 py-4 text-[13px] text-[var(--st-muted)]">
+                    <Loader2 size={14} className="animate-spin" />
+                    Loading notes…
+                  </div>
+                ) : notes.length === 0 ? (
+                  <div className="px-5 py-4">
+                    <p className="text-[13px] leading-[1.55] text-[var(--st-muted)]">
+                      No notes saved yet. Add one to keep key instructions and project details local.
+                    </p>
+                  </div>
+                ) : (
+                  notes.map((note) => {
+                    const isBusy = Boolean(busyNoteIds[note.id]);
+                    return (
+                      <div
+                        key={note.id}
+                        className="border-t border-[var(--st-rule)] px-5 py-3.5 first:border-t-0"
+                      >
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[14px] font-medium text-[var(--st-ink)]">
+                              {note.title}
+                            </p>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-[1.5] text-[var(--st-muted)] line-clamp-3">
+                              {note.content}
+                            </p>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditNoteForm(note)}
+                              disabled={isBusy}
+                              className={stAction}
+                              aria-label={`Edit ${note.title}`}
+                            >
+                              <Pencil size={13} />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNote(note)}
+                              disabled={isBusy}
+                              className={stActionDanger}
+                              aria-label={`Delete ${note.title}`}
+                            >
+                              <Trash2 size={13} />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </SettingsPanel>
             </div>
           )}
         </SettingsSection>

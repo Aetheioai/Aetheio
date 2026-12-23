@@ -32,7 +32,7 @@ const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_READ_LIMIT: usize = 1_000;
 const MAX_READ_LIMIT: usize = 30_000;
-const MAX_EXEC_TOOL_OUTPUT_CHARS: usize = 32_000;
+const MAX_EXEC_TOOL_OUTPUT_CHARS: usize = 12_000;
 const MAX_EXEC_TOOL_OUTPUT_LINES: usize = 500;
 const EXEC_STREAM_BUFFER_BYTES: usize = 128_000;
 const EXEC_STREAM_KEEP_BYTES: usize = 64_000;
@@ -552,6 +552,81 @@ pub fn native_tool_definitions(allow_commands: bool) -> Vec<ToolDefinition> {
         }),
     });
 
+    defs.push(ToolDefinition {
+        name: "browser_action".to_string(),
+        description: "Drive a headless Edge/Chromium browser session via CDP. Supports navigate, click, type, scroll, eval, console_logs, network_errors, screenshot, and close. Localhost URLs run directly; external URLs require user approval in request_review mode.".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["navigate", "click", "type", "scroll", "eval", "console_logs", "network_errors", "screenshot", "close"],
+                    "description": "Browser action to execute."
+                },
+                "url": { "type": "string", "description": "Target HTTP/HTTPS URL for navigate." },
+                "selector": { "type": "string", "description": "CSS selector for click, type, or scroll." },
+                "text": { "type": "string", "description": "Text to type for action=\"type\"." },
+                "expression": { "type": "string", "description": "JavaScript expression to evaluate for action=\"eval\"." },
+                "dx": { "type": "number", "description": "Horizontal scroll delta in pixels for action=\"scroll\"." },
+                "dy": { "type": "number", "description": "Vertical scroll delta in pixels for action=\"scroll\"." }
+            },
+            "required": ["action"]
+        }),
+    });
+
+    defs.push(ToolDefinition {
+        name: "delegate_task".to_string(),
+        description: "Fan out 1 to 4 concurrent read-only research sub-tasks (allowed tools: read_file, list_dir, search; max 15 steps each). Use to investigate independent files or questions in parallel and keep main context concise.".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "description": "Read-only sub-tasks to run concurrently.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "description": "Optional short identifier for the sub-task." },
+                            "task": { "type": "string", "description": "Clear research question or inspection goal." },
+                            "focus_paths": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Optional file or folder hints to inspect first."
+                            }
+                        },
+                        "required": ["task"]
+                    }
+                }
+            },
+            "required": ["tasks"]
+        }),
+    });
+
+    defs.push(ToolDefinition {
+        name: "memory_search".to_string(),
+        description: "Search locally indexed chat memory using BM25/FTS5 keyword ranking (zero external calls). Optionally scope by session_id and limit.".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Keywords to search in local chat memory." },
+                "session_id": { "type": "string", "description": "Optional chat session ID to scope results." },
+                "limit": { "type": "number", "description": "Maximum number of matching snippets to return." }
+            },
+            "required": ["query"]
+        }),
+    });
+
+    defs.push(ToolDefinition {
+        name: "doctor".to_string(),
+        description: "Run read-only self-diagnostic checks covering CRLF/LF/CR stdout, UTF-16/UTF-8 BOM handling, timeout partial output, stderr separation, process polling, and path containment.".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {}
+        }),
+    });
+
     defs
 }
 
@@ -594,6 +669,10 @@ pub fn normalize_tool_name(raw: &str) -> (&'static str, Option<&'static str>) {
         "read_project_file" => ("read_project_file", None),
         "search_images" | "image_search" => ("image_search", None),
         "search_chats" | "chat_search" => ("search_chats", None),
+        "browser" | "browser_action" => ("browser_action", None),
+        "delegate" | "subagent" | "delegate_task" => ("delegate_task", None),
+        "search_memory" | "memory_search" => ("memory_search", None),
+        "self_check" | "doctor" => ("doctor", None),
         _ => ("unknown", None),
     }
 }
@@ -3095,7 +3174,8 @@ mod tests {
         let long_single = "x".repeat(50_000);
         let (char_capped, char_trunc) = truncate_exec_output(&long_single, MAX_EXEC_TOOL_OUTPUT_CHARS, MAX_EXEC_TOOL_OUTPUT_LINES);
         assert!(char_trunc);
-        assert!(char_capped.contains("18000 characters omitted"));
+        let expected_omitted = format!("{} characters omitted", 50_000 - MAX_EXEC_TOOL_OUTPUT_CHARS);
+        assert!(char_capped.contains(&expected_omitted));
     }
 
     #[test]

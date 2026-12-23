@@ -387,6 +387,96 @@ fn extract_external_command_paths(command: &str, workspace_root: Option<&str>) -
     external
 }
 
+pub fn is_forbidden_appdata_path(target: &str, workspace_root: Option<&str>) -> bool {
+    let raw = target.trim().trim_matches(|c| c == '"' || c == '\'');
+    if raw.is_empty() {
+        return false;
+    }
+    let norm = normalize_absolute_path(raw)
+        .map(|n| n.key)
+        .unwrap_or_else(|| raw.replace('\\', "/"))
+        .trim_end_matches('/')
+        .to_lowercase();
+    let norm_slashes = norm.replace('\\', "/");
+    let parts: Vec<&str> = norm_slashes.split('/').filter(|s| !s.is_empty()).collect();
+
+    let Some(app_idx) = parts.iter().position(|&p| p == "com.aetheio.app") else {
+        return false;
+    };
+    let tail = &parts[app_idx + 1..];
+    if tail.is_empty() {
+        return true;
+    }
+
+    let first = tail[0];
+    if matches!(
+        first,
+        "agent_sessions" | "agent_checkpoints" | "mcp_servers.json"
+    ) || first == "agent_memory.db"
+        || first.starts_with("agent_memory.db-")
+    {
+        return true;
+    }
+
+    if first == "workspaces" {
+        if tail.len() == 1 {
+            return true;
+        }
+        let Some(root) = workspace_root else {
+            return true;
+        };
+        let norm_root = normalize_absolute_path(root)
+            .map(|n| n.key)
+            .unwrap_or_else(|| root.replace('\\', "/"))
+            .trim_end_matches('/')
+            .to_lowercase();
+        let root_prefix = format!("{norm_root}/");
+        return norm_slashes != norm_root && !norm_slashes.starts_with(&root_prefix);
+    }
+
+    false
+}
+
+fn find_forbidden_appdata_path(
+    tool_name: &str,
+    args: &Value,
+    workspace_root: Option<&str>,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+    if tool_name == "apply_patch" {
+        let raw_patch = first_string(args, &["patch"]);
+        if !raw_patch.is_empty() {
+            let (paths, _, _) = extract_patch_targets(&raw_patch);
+            candidates.extend(paths);
+        }
+    } else if tool_name == "manage_file" {
+        for keys in [&["path", "source", "target"][..], &["destination", "dest", "to"][..]] {
+            let p = first_string(args, keys);
+            if !p.is_empty() {
+                candidates.push(p);
+            }
+        }
+    } else if tool_name == "run_command" {
+        let cwd = first_string(args, &["cwd"]);
+        if !cwd.is_empty() {
+            candidates.push(cwd);
+        }
+        let command = first_string(args, &["command", "cmd", "script"]);
+        if !command.is_empty() {
+            candidates.extend(extract_external_command_paths(&command, workspace_root));
+        }
+    } else {
+        let target = first_string(args, &["path", "file_path", "cwd"]);
+        if !target.is_empty() {
+            candidates.push(target);
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|p| is_forbidden_appdata_path(p, workspace_root))
+}
+
 fn inspect_tool_external_paths(
     tool_name: &str,
     args: &Value,
@@ -440,6 +530,33 @@ fn inspect_tool_external_paths(
     (external, Vec::new(), Vec::new())
 }
 
+fn is_localhost_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let parsed = if trimmed.contains("://") {
+        reqwest::Url::parse(trimmed)
+    } else {
+        reqwest::Url::parse(&format!("http://{trimmed}"))
+    };
+    let Ok(url) = parsed else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "::1"
+        || lower == "[::1]"
+        || lower.ends_with(".localhost")
+}
+
 pub fn evaluate_tool_permission(
     mode: PermissionMode,
     tool_name: &str,
@@ -457,6 +574,49 @@ pub fn evaluate_tool_permission(
             summary: String::new(),
             detail: None,
             is_external,
+        };
+    }
+
+    if tool_name == "delegate_task" || tool_name == "memory_search" {
+        return PermissionEvaluation {
+            requires_approval: false,
+            scope_key: tool_name.to_string(),
+            summary: String::new(),
+            detail: None,
+            is_external: false,
+        };
+    }
+
+    if tool_name == "browser_action" {
+        let action = first_string(args, &["action"]).to_lowercase();
+        if matches!(
+            action.as_str(),
+            "console_logs" | "network_errors" | "screenshot" | "close"
+        ) {
+            return PermissionEvaluation {
+                requires_approval: false,
+                scope_key: "browser:readonly".to_string(),
+                summary: String::new(),
+                detail: None,
+                is_external: false,
+            };
+        }
+        let url = first_string(args, &["url"]);
+        if !url.is_empty() && !is_localhost_url(&url) && mode == PermissionMode::RequestReview {
+            return PermissionEvaluation {
+                requires_approval: true,
+                scope_key: "browser:external".to_string(),
+                summary: "Open external URL in browser".to_string(),
+                detail: Some(url),
+                is_external: true,
+            };
+        }
+        return PermissionEvaluation {
+            requires_approval: false,
+            scope_key: "browser:local".to_string(),
+            summary: String::new(),
+            detail: None,
+            is_external: false,
         };
     }
 
@@ -910,6 +1070,13 @@ impl PermissionGate {
             cancel,
         } = req;
         let session_id = session_id.trim();
+        if let Some(forbidden) = find_forbidden_appdata_path(tool_name, args, workspace_root) {
+            return PermissionCheckResult::Denied {
+                reason: format!(
+                    "Access to internal application data or sibling workspace is denied ({forbidden})."
+                ),
+            };
+        }
         let eval = evaluate_tool_permission(mode, tool_name, args, workspace_root);
         if !eval.requires_approval {
             return PermissionCheckResult::Allowed {
@@ -1403,5 +1570,116 @@ mod tests {
 
         let turbo = evaluate_tool_permission(PermissionMode::Turbo, tool, &args, Some("C:\\repo"));
         assert!(!turbo.requires_approval);
+    }
+
+    #[test]
+    fn browser_action_gates_external_urls_and_allows_local_and_readonly() {
+        for action in ["console_logs", "network_errors", "screenshot", "close"] {
+            let ev = evaluate_tool_permission(
+                PermissionMode::RequestReview,
+                "browser_action",
+                &json!({ "action": action }),
+                Some("C:\\repo"),
+            );
+            assert!(!ev.requires_approval, "action should pass: {action}");
+        }
+
+        for local_url in [
+            "http://localhost:3000/app",
+            "http://127.0.0.1:5173/",
+            "http://[::1]:8080",
+            "https://dev.localhost/test",
+        ] {
+            let ev = evaluate_tool_permission(
+                PermissionMode::RequestReview,
+                "browser_action",
+                &json!({ "action": "navigate", "url": local_url }),
+                Some("C:\\repo"),
+            );
+            assert!(!ev.requires_approval, "local URL should pass: {local_url}");
+        }
+
+        let ext_review = evaluate_tool_permission(
+            PermissionMode::RequestReview,
+            "browser_action",
+            &json!({ "action": "navigate", "url": "https://example.com" }),
+            Some("C:\\repo"),
+        );
+        assert!(ext_review.requires_approval);
+        assert_eq!(ext_review.scope_key, "browser:external");
+        assert_eq!(ext_review.summary, "Open external URL in browser");
+        assert!(ext_review.is_external);
+
+        let ext_auto = evaluate_tool_permission(
+            PermissionMode::Auto,
+            "browser_action",
+            &json!({ "action": "navigate", "url": "https://example.com" }),
+            Some("C:\\repo"),
+        );
+        assert!(!ext_auto.requires_approval);
+    }
+
+    #[test]
+    fn delegate_task_and_memory_search_are_allowed_without_prompting() {
+        for tool in ["delegate_task", "memory_search"] {
+            for mode in [PermissionMode::RequestReview, PermissionMode::Auto, PermissionMode::Turbo] {
+                let ev = evaluate_tool_permission(mode, tool, &json!({}), Some("C:\\repo"));
+                assert!(!ev.requires_approval, "{tool} should not prompt in {mode:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn forbidden_appdata_paths_are_hard_denied_even_in_turbo_mode() {
+        let gate = PermissionGate::new();
+        let cancel = CancellationToken::new();
+        let active_ws = Some(r"C:\Users\dev\AppData\Roaming\com.aetheio.app\workspaces\sess-active");
+
+        for blocked in [
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\workspaces",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\workspaces\sess-sibling",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\workspaces\sess-sibling\secret.txt",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\agent_sessions\s1.json",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\agent_checkpoints\s1",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\agent_memory.db",
+            r"C:\Users\dev\AppData\Roaming\com.aetheio.app\mcp_servers.json",
+        ] {
+            for mode in [PermissionMode::RequestReview, PermissionMode::Auto, PermissionMode::Turbo] {
+                let res = gate
+                    .check(PermissionCheckRequest {
+                        app: None,
+                        session_id: "sess-active",
+                        mode,
+                        tool_name: "list_dir",
+                        args: &json!({ "path": blocked }),
+                        workspace_root: active_ws,
+                        cancel: &cancel,
+                    })
+                    .await;
+                assert!(
+                    matches!(res, PermissionCheckResult::Denied { .. }),
+                    "expected hard deny for {blocked} in {mode:?}, got {res:?}"
+                );
+            }
+        }
+
+        let allowed = gate
+            .check(PermissionCheckRequest {
+                app: None,
+                session_id: "sess-active",
+                mode: PermissionMode::Turbo,
+                tool_name: "read_file",
+                args: &json!({ "path": r"C:\Users\dev\AppData\Roaming\com.aetheio.app\workspaces\sess-active\src\main.rs" }),
+                workspace_root: active_ws,
+                cancel: &cancel,
+            })
+            .await;
+        assert_eq!(
+            allowed,
+            PermissionCheckResult::Allowed {
+                allow_external: false
+            }
+        );
     }
 }

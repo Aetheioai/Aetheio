@@ -16,6 +16,8 @@ const BLOBS_DIR: &str = "blobs";
 const MANIFESTS_DIR: &str = "manifests";
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_FILES: usize = 2_000;
+const MAX_CHECKPOINTS_PER_SESSION: usize = 50;
+const MAX_TOTAL_CHECKPOINT_BYTES: u64 = 250 * 1024 * 1024;
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -420,6 +422,82 @@ fn prune_unreferenced_blobs(
     }
 }
 
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            }
+        }
+    }
+    total
+}
+
+fn prune_retention(
+    app_data_dir: &Path,
+    current_session_root: &Path,
+    max_per_session: usize,
+    max_total_bytes: u64,
+) {
+    let mut session_manifests = match load_manifests(current_session_root) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    if session_manifests.len() > max_per_session {
+        let drop_count = session_manifests.len() - max_per_session;
+        for (manifest_path, _) in &session_manifests[..drop_count] {
+            let _ = fs::remove_file(manifest_path);
+        }
+        session_manifests.drain(..drop_count);
+    }
+    prune_unreferenced_blobs(current_session_root, &session_manifests);
+
+    let root = app_data_dir.join(CHECKPOINTS_ROOT_DIR);
+    let mut total_bytes = dir_size_bytes(&root);
+    if total_bytes <= max_total_bytes {
+        return;
+    }
+
+    let Ok(rd) = fs::read_dir(&root) else {
+        return;
+    };
+    let mut all_manifests: Vec<(PathBuf, PathBuf, CheckpointManifest)> = Vec::new();
+    for entry in rd.flatten() {
+        let s_root = entry.path();
+        if !s_root.is_dir() {
+            continue;
+        }
+        if let Ok(list) = load_manifests(&s_root) {
+            for (m_path, manifest) in list {
+                all_manifests.push((s_root.clone(), m_path, manifest));
+            }
+        }
+    }
+    all_manifests.sort_by(|a, b| {
+        a.2.created_at
+            .cmp(&b.2.created_at)
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
+
+    for (s_root, m_path, _) in all_manifests {
+        if total_bytes <= max_total_bytes {
+            break;
+        }
+        let _ = fs::remove_file(&m_path);
+        if let Ok(remaining) = load_manifests(&s_root) {
+            prune_unreferenced_blobs(&s_root, &remaining);
+        }
+        total_bytes = dir_size_bytes(&root);
+    }
+}
+
 fn remove_empty_parent_dirs(path: &Path, stop_at: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current {
@@ -518,6 +596,13 @@ impl CheckpointManager {
                 let _ = fs::remove_file(old_path);
             }
         }
+
+        prune_retention(
+            app_data_dir,
+            &s_root,
+            MAX_CHECKPOINTS_PER_SESSION,
+            MAX_TOTAL_CHECKPOINT_BYTES,
+        );
 
         Ok(CheckpointSummary::from(&manifest))
     }
@@ -1025,5 +1110,59 @@ mod tests {
         assert!(session_dir(app_data.path(), "sess-c").exists());
         mgr.clear_session(app_data.path(), "sess-c").unwrap();
         assert!(!session_dir(app_data.path(), "sess-c").exists());
+    }
+
+    #[test]
+    fn prunes_oldest_checkpoints_past_per_session_cap_and_gcs_blobs() {
+        let app_data = TempDir::new("prune_app");
+        let ws = TempDir::new("prune_ws");
+        let mgr = CheckpointManager::new();
+
+        for i in 0..(MAX_CHECKPOINTS_PER_SESSION + 5) {
+            fs::write(ws.path().join("data.txt"), format!("version-{i}")).unwrap();
+            mgr.create_checkpoint(app_data.path(), "sess-p", &format!("m-{i}"), ws.path())
+                .unwrap();
+        }
+
+        let remaining = mgr.list_checkpoints(app_data.path(), "sess-p").unwrap();
+        assert_eq!(remaining.len(), MAX_CHECKPOINTS_PER_SESSION);
+        assert_eq!(remaining[0].message_id, "m-5");
+        assert_eq!(
+            remaining[MAX_CHECKPOINTS_PER_SESSION - 1].message_id,
+            format!("m-{}", MAX_CHECKPOINTS_PER_SESSION + 4)
+        );
+
+        let b_dir = blobs_dir(&session_dir(app_data.path(), "sess-p"));
+        let blob_count = fs::read_dir(&b_dir).unwrap().count();
+        assert_eq!(blob_count, MAX_CHECKPOINTS_PER_SESSION);
+    }
+
+    #[test]
+    fn prunes_globally_when_total_bytes_exceeded() {
+        let app_data = TempDir::new("gprune_app");
+        let ws = TempDir::new("gprune_ws");
+        let mgr = CheckpointManager::new();
+
+        let payload_a = "a".repeat(2_048);
+        let payload_b = "b".repeat(2_048);
+        let payload_c = "c".repeat(2_048);
+
+        fs::write(ws.path().join("f.txt"), &payload_a).unwrap();
+        mgr.create_checkpoint(app_data.path(), "s1", "m1", ws.path())
+            .unwrap();
+        fs::write(ws.path().join("f.txt"), &payload_b).unwrap();
+        mgr.create_checkpoint(app_data.path(), "s2", "m2", ws.path())
+            .unwrap();
+        fs::write(ws.path().join("f.txt"), &payload_c).unwrap();
+        mgr.create_checkpoint(app_data.path(), "s3", "m3", ws.path())
+            .unwrap();
+
+        let s3_root = session_dir(app_data.path(), "s3");
+        let s3_size = dir_size_bytes(&s3_root);
+        prune_retention(app_data.path(), &s3_root, MAX_CHECKPOINTS_PER_SESSION, s3_size + 10);
+
+        assert!(mgr.list_checkpoints(app_data.path(), "s1").unwrap().is_empty());
+        assert!(mgr.list_checkpoints(app_data.path(), "s2").unwrap().is_empty());
+        assert_eq!(mgr.list_checkpoints(app_data.path(), "s3").unwrap().len(), 1);
     }
 }
