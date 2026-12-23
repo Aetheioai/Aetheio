@@ -36,7 +36,9 @@ import { recoverEmptyReply } from '../../services/agent/replyPolicy';
 import { runAgentTurn } from '../../services/chat-engine/runTurn';
 import { formatChatError } from './chatErrors';
 import {
+  finalizeSubAgentRuns,
   finalizeToolCalls,
+  upsertSubAgentRun,
   upsertToolCallItem,
   sanitizeToolCallsOnAbort,
 } from './messageHelpers';
@@ -384,9 +386,13 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
 
       const persistAbortedPartial = async () => {
         const cleanedTools = finalizeToolCalls(sanitizeToolCallsOnAbort(placeholder.toolCalls));
+        const cleanedSubAgents = finalizeSubAgentRuns(placeholder.subAgents, 'cancelled');
         const abortText = placeholder.text || placeholder.liveNote || '';
         if (
-          (abortText || placeholder.thought || (cleanedTools && cleanedTools.length > 0)) &&
+          (abortText ||
+            placeholder.thought ||
+            (cleanedTools && cleanedTools.length > 0) ||
+            (cleanedSubAgents && cleanedSubAgents.length > 0)) &&
           sessionId
         ) {
           const partialMessage = {
@@ -395,6 +401,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
             liveNote: undefined,
             thought: placeholder.thought ? stripToolCallsFromText(placeholder.thought) : undefined,
             toolCalls: cleanedTools,
+            subAgents: cleanedSubAgents,
             isLoading: false,
             streamCheckpointAt: Date.now(),
           };
@@ -511,6 +518,42 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
             try {
               if (chunk.content) placeholder.sources = JSON.parse(chunk.content);
             } catch {}
+          } else if (chunk.type === 'sub_agent') {
+            publishTurnStatus(sessionId, 'streaming');
+            clearTrailingTimer();
+            const batchId = chunk.batchId ?? 'default';
+            const id = chunk.id ?? 'agent-1';
+            const status =
+              chunk.status === 'completed' || chunk.status === 'failed' || chunk.status === 'cancelled'
+                ? chunk.status
+                : 'running';
+            const kind = chunk.kind === 'general' ? 'general' : 'explorer';
+            const priorAgent = placeholder.subAgents?.find(
+              (a) => a.batchId === batchId && a.id === id
+            );
+            placeholder.subAgents = upsertSubAgentRun(
+              placeholder.subAgents,
+              {
+                batchId,
+                id,
+                kind,
+                label: chunk.label ?? priorAgent?.label ?? '',
+                task: chunk.task ?? priorAgent?.task ?? '',
+                status,
+                activity: chunk.activity,
+                report: chunk.report,
+                error: chunk.error,
+                steps: typeof chunk.steps === 'number' ? chunk.steps : (priorAgent?.steps ?? 0),
+                toolCalls: typeof chunk.toolCalls === 'number' ? chunk.toolCalls : (priorAgent?.toolCalls ?? 0),
+                batchTotal: typeof chunk.batchTotal === 'number' ? chunk.batchTotal : (priorAgent?.batchTotal ?? 1),
+              },
+              chunkTime
+            );
+            lastUIUpdate = chunkTime;
+            upsertOptimisticMessage(buildOptimisticSnapshot(), sessionId);
+            if (!priorAgent || priorAgent.status !== status) {
+              checkpointStream(true);
+            }
           } else if (chunk.type === 'tool') {
             publishTurnStatus(sessionId, 'streaming');
             clearTrailingTimer();
@@ -654,6 +697,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
         const finalAssistantMessage: ChatMessage = {
           ...placeholder,
           toolCalls: finalizeToolCalls(placeholder.toolCalls),
+          subAgents: finalizeSubAgentRuns(placeholder.subAgents, 'cancelled'),
           text: prunedResponse,
           liveNote: undefined,
           thought: fullThought,
@@ -736,6 +780,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
             toolCalls: (placeholder.toolCalls || []).map((tc) =>
               tc.status === 'executing' ? { ...tc, status: 'error' as const, output: tc.output || 'Turn failed before this tool finished.' } : tc
             ),
+            subAgents: finalizeSubAgentRuns(placeholder.subAgents, 'failed'),
             streamCheckpointAt: Date.now(),
           };
           upsertOptimisticMessage(errorAssistantMessage, sessionId);

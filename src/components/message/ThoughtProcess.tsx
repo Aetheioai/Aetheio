@@ -502,7 +502,10 @@ export const ThoughtProcess: React.FC<{
     interrupted,
 }) => {
     const streaming = Boolean(isLoading);
-    const trailTools = toolCalls;
+    const trailTools = useMemo(
+        () => toolCalls.filter((tc) => (tc.name || '').toLowerCase() !== 'delegate_task'),
+        [toolCalls]
+    );
     const anyRunning = isToolBatchRunning(trailTools, streaming);
 
     const [trailOpen, setTrailOpen] = useState<boolean>(() => {

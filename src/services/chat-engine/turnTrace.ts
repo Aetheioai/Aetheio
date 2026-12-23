@@ -152,6 +152,9 @@ export function createTurnTrace(options: TurnTraceOptions): TurnTrace {
         state.chunks.sources += 1;
         return;
       }
+      if (chunk.type === 'sub_agent') {
+        return;
+      }
       if (chunk.type === 'usage') {
         state.chunks.usage += 1;
         state.usage = {

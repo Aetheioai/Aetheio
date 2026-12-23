@@ -9,13 +9,13 @@
 import type { CarriedContextManifest } from '../agent/carriedContext';
 import type { ReasoningLevel } from '../../config/reasoningLevels';
 import type { Language } from '../../store/useLanguageStore';
-import type { AgentFile, ChatMessage } from '../../types';
+import type { AgentFile, ChatMessage, SubAgentKind } from '../../types';
 import { activeByokRoute, type ByokRoute } from './byokProvider';
 import { runTauriPiTurn } from './tauriAgent';
 import { createTurnTrace } from './turnTrace';
 
 export interface PiTurnChunk {
-  type: 'text' | 'thought' | 'tool' | 'tool_pending' | 'pass_end' | 'usage' | 'sources' | 'rollback' | 'notice';
+  type: 'text' | 'thought' | 'tool' | 'tool_pending' | 'pass_end' | 'usage' | 'sources' | 'rollback' | 'notice' | 'sub_agent';
   textLength?: number;
   thoughtLength?: number;
   content?: string;
@@ -36,6 +36,17 @@ export interface PiTurnChunk {
   cachedTokens?: number;
   exactCost?: number;
   cached?: boolean;
+  /** Fields emitted on `type: 'sub_agent'` chunks. */
+  batchId?: string;
+  kind?: SubAgentKind;
+  label?: string;
+  task?: string;
+  activity?: string;
+  report?: string;
+  error?: string;
+  steps?: number;
+  toolCalls?: number;
+  batchTotal?: number;
 }
 
 export interface PiTurnInput {

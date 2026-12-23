@@ -38,6 +38,17 @@ export function settleInterruptedMessage(message: ChatMessage, now = Date.now())
           }
         : tool
     ),
+    subAgents: message.subAgents?.map((agent) =>
+      agent.status === 'running'
+        ? {
+            ...agent,
+            status: 'cancelled' as const,
+            activity: undefined,
+            error: agent.error || 'Interrupted before completing.',
+            endedAt: agent.endedAt ?? now,
+          }
+        : agent
+    ),
     thinkingEndTime: message.thinkingEndTime ?? now,
     // Keep the write stamp monotonic: the settled row must win over any
     // checkpoint that was still in flight when the page went away.

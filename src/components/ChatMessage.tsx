@@ -9,6 +9,7 @@ import { cn } from '../lib/utils';
 import { useTranslation } from '../lib/translations';
 import { copyText } from '../utils/clipboard';
 import { ThinkingIndicator } from './ui/ThinkingIndicator';
+import { SubAgentPanel } from './ui/SubAgentPanel';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SelectionToolbar, useQuoteSelection } from './message/QuoteSelection';
 import { ThoughtProcess } from './message/ThoughtProcess';
@@ -150,7 +151,19 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                         </ErrorBoundary>
                     )}
 
-                    {isAi && !message.interrupted && (message.isError || (!message.isLoading && !displayText.trim() && (!effectiveThought || !effectiveThought.trim()) && (!message.toolCalls || message.toolCalls.length === 0))) ? (
+                    {/* Sub-agents render in their own dedicated flat panel
+                        completely outside the thinking dropdown. */}
+                    {isAi && message.subAgents && message.subAgents.length > 0 && (
+                        <ErrorBoundary name="SubAgentPanel" fallback={null}>
+                            <SubAgentPanel
+                                subAgents={message.subAgents}
+                                isLoading={message.isLoading}
+                                workspaceSessionId={workspaceSessionId ?? undefined}
+                            />
+                        </ErrorBoundary>
+                    )}
+
+                    {isAi && !message.interrupted && (message.isError || (!message.isLoading && !displayText.trim() && (!effectiveThought || !effectiveThought.trim()) && (!message.toolCalls || message.toolCalls.length === 0) && (!message.subAgents || message.subAgents.length === 0))) ? (
                         <div
                             role="alert"
                             className="my-3 w-full rounded-2xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-elevated)] p-4 sm:p-5 shadow-xs"
@@ -208,7 +221,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                                 // header carries the brain icon and the live
                                 // elapsed count, so a second "Thinking" row
                                 // underneath would be a duplicate.
-                                effectiveThought || extractedToolCalls.length > 0 || message.liveNote ? (
+                                effectiveThought || extractedToolCalls.length > 0 || message.liveNote || (message.subAgents && message.subAgents.length > 0) ? (
                                     null
                                 ) : (
                                     <div className="flex items-center select-none">

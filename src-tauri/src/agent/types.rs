@@ -190,6 +190,22 @@ pub struct PiTurnInput {
     pub web_search_active: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubAgentKind {
+    Explorer,
+    General,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubAgentStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PiTurnChunk {
@@ -212,6 +228,26 @@ pub enum PiTurnChunk {
     },
     ToolPending {
         step: usize,
+    },
+    SubAgent {
+        #[serde(rename = "batchId")]
+        batch_id: String,
+        id: String,
+        kind: SubAgentKind,
+        label: String,
+        task: String,
+        status: SubAgentStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        report: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        steps: usize,
+        #[serde(rename = "toolCalls")]
+        tool_calls: usize,
+        #[serde(rename = "batchTotal")]
+        batch_total: usize,
     },
     PassEnd {
         #[serde(rename = "hasToolCalls")]

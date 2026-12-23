@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../../types';
+import type { ChatMessage, SubAgentRun, SubAgentStatus } from '../../types';
 
 export const trimPersistedToolCalls = (message: ChatMessage): ChatMessage => {
   const needsFileStrip = (file?: ChatMessage['file']): ChatMessage['file'] | undefined => {
@@ -20,7 +20,8 @@ export const trimPersistedToolCalls = (message: ChatMessage): ChatMessage => {
   if (
     files === message.file &&
     additionalFiles === message.additionalFiles &&
-    (!message.toolCalls || message.toolCalls.length === 0)
+    (!message.toolCalls || message.toolCalls.length === 0) &&
+    (!message.subAgents || message.subAgents.length === 0)
   ) {
     return message;
   }
@@ -36,6 +37,7 @@ export const trimPersistedToolCalls = (message: ChatMessage): ChatMessage => {
         : output;
       return { id, name, status, step, args, output: trimmedOutput, startedAt, endedAt };
     }),
+    subAgents: message.subAgents,
   };
 };
 
@@ -83,4 +85,53 @@ export const sanitizeToolCallsOnAbort = (toolCalls?: ChatMessage['toolCalls']): 
       ? { ...tc, status: 'error' as const, output: tc.output || 'Execution aborted' }
       : tc
   );
+};
+
+export const upsertSubAgentRun = (
+  subAgents: ChatMessage['subAgents'],
+  item: SubAgentRun,
+  now = Date.now()
+): SubAgentRun[] => {
+  const prior = subAgents ?? [];
+  const idx = prior.findIndex((a) => a.batchId === item.batchId && a.id === item.id);
+  const existing = idx >= 0 ? prior[idx] : undefined;
+  const isSettled = item.status !== 'running';
+  const merged: SubAgentRun = {
+    ...existing,
+    ...item,
+    activity: isSettled ? undefined : item.activity ?? existing?.activity,
+    report: item.report !== undefined ? item.report : existing?.report,
+    error: item.error !== undefined ? item.error : existing?.error,
+    startedAt: existing?.startedAt ?? item.startedAt ?? now,
+    endedAt: isSettled ? (existing?.endedAt ?? item.endedAt ?? now) : undefined,
+  };
+  if (idx < 0) return [...prior, merged];
+  const next = prior.slice();
+  next[idx] = merged;
+  return next;
+};
+
+export const finalizeSubAgentRuns = (
+  subAgents?: ChatMessage['subAgents'],
+  fallbackStatus: Extract<SubAgentStatus, 'failed' | 'cancelled'> = 'cancelled',
+  now = Date.now()
+): ChatMessage['subAgents'] => {
+  if (!subAgents || subAgents.length === 0) return subAgents;
+  return subAgents.some((a) => a.status === 'running')
+    ? subAgents.map((a) =>
+        a.status === 'running'
+          ? {
+              ...a,
+              status: fallbackStatus,
+              activity: undefined,
+              error:
+                a.error ||
+                (fallbackStatus === 'cancelled'
+                  ? 'Stopped before completing.'
+                  : 'Turn ended before this sub-agent finished.'),
+              endedAt: a.endedAt ?? now,
+            }
+          : a
+      )
+    : subAgents;
 };

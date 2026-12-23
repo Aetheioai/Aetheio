@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::browser::BrowserManager;
 use super::checkpoints::CheckpointManager;
 use super::doctor::run_doctor_checks;
-use super::guard::{is_mutating_tool, is_workspace_tool, GuardPreCheck, ToolGuard, TOOL_BUDGET_LIMIT, TOOL_BUDGET_WARNING};
+use super::guard::{is_mutating_tool, is_workspace_tool, GuardPreCheck, ToolGuard};
 use super::mcp::McpManager;
 use super::memory::{execute_memory_search, format_project_notes_block};
 use super::permission::{PermissionCheckRequest, PermissionCheckResult, PermissionGate};
@@ -651,9 +651,9 @@ struct TurnInnerContext<'a> {
     app: &'a AppHandle,
     http_client: &'a reqwest::Client,
     coordinator: &'a TurnCoordinator,
-    permission_gate: &'a PermissionGate,
-    tool_bridge: &'a ToolBridge,
-    process_mgr: &'a ProcessManager,
+    permission_gate: &'a Arc<PermissionGate>,
+    tool_bridge: &'a Arc<ToolBridge>,
+    process_mgr: &'a Arc<ProcessManager>,
     mcp_mgr: &'a McpManager,
     checkpoint_mgr: &'a CheckpointManager,
     browser_mgr: &'a BrowserManager,
@@ -946,7 +946,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             if cancel.is_cancelled() {
                 return Err("The agent run was stopped.".to_string());
             }
-            let force_synthesis = guard.check_before_request().await?;
             let is_subsequent_pass = *step > 0;
             *step += 1;
 
@@ -1037,20 +1036,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             messages = trim_messages_to_budget(messages, trigger_tokens);
             messages = repair_tool_call_pairs(messages);
             messages = deduplicate_loaded_context(&messages);
-
-            if force_synthesis {
-                messages.push(AgentMessage {
-                    role: "user".to_string(),
-                    content: vec![ContentPart::Text {
-                        text: "[System notice: Execution limit or stall threshold reached. Do NOT call any more tools. Write your final response now summarizing what you completed, what you verified, and any remaining blocker.]".to_string(),
-                    }],
-                    tool_call_id: None,
-                    tool_name: None,
-                    is_error: false,
-                    stop_reason: None,
-                    usage: None,
-                });
-            }
 
             let (tx, mut rx) = mpsc::unbounded_channel::<ProviderStreamEvent>();
             let app_clone = app.clone();
@@ -1172,13 +1157,12 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                 }
             });
 
-            let active_tools = if force_synthesis { &[][..] } else { &tools[..] };
             let assistant_res = stream_completion(StreamCompletionParams {
                 client: http_client,
                 primary_route: &route,
                 system_prompt: &system_prompt,
                 messages: &messages,
-                tools: active_tools,
+                tools: &tools,
                 reasoning,
                 session_id: Some(&input.session_id),
                 enable_cache: true,
@@ -1228,30 +1212,10 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             .await?;
             *final_assistant = Some(assistant_msg);
 
-            if tool_calls.is_empty() || force_synthesis {
-                if !tool_calls.is_empty() {
-                    let missing: Vec<AgentMessage> = tool_calls
-                        .into_iter()
-                        .map(|(call_id, raw_name, _, _)| {
-                            synthetic_tool_result(
-                                call_id,
-                                raw_name,
-                                "Tool execution skipped: execution limit or stall threshold reached.",
-                            )
-                        })
-                        .collect();
-                    with_storage(&storage, move |store| {
-                        for m in &missing {
-                            store.append_entry("pi.toolResult", m)?;
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                }
+            if tool_calls.is_empty() {
                 break;
             }
 
-            let mut pending_budget_warning: Option<String> = None;
             let mut tc_iter = tool_calls.into_iter();
             while let Some((call_id, raw_name, raw_args, raw_args_str)) = tc_iter.next() {
                 if cancel.is_cancelled() {
@@ -1312,7 +1276,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                     },
                     GuardPreCheck::Proceed {
                         fingerprint,
-                        call_number,
+                        call_number: _,
                         is_mutating_cmd,
                     } => {
                         let res = if tool_name.starts_with("mcp__") {
@@ -1394,13 +1358,20 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                     } else if tool_name == "delegate_task" {
                                         run_delegated_tasks(
                                             DelegateTaskContext {
+                                                app: Some(app),
+                                                turn_id,
+                                                batch_id: &call_id,
                                                 client: http_client,
                                                 route: &route,
                                                 reasoning,
-                                                tool_bridge,
-                                                process_mgr,
+                                                permission_gate: Some(Arc::clone(permission_gate)),
+                                                permission_mode: live_mode,
+                                                tool_bridge: Arc::clone(tool_bridge),
+                                                process_mgr: Arc::clone(process_mgr),
+                                                workspace_barrier: guard.barrier(),
                                                 session_id: &input.session_id,
                                                 workspace_root,
+                                                allow_commands,
                                                 allow_external,
                                                 cancel,
                                             },
@@ -1502,13 +1473,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                 res.made_progress,
                             )
                             .await;
-
-                        if call_number == TOOL_BUDGET_WARNING {
-                            pending_budget_warning = Some(format!(
-                                "[System notice — Tool budget: {call_number} of {TOOL_BUDGET_LIMIT} calls used. {} calls remaining this turn; prioritize finishing, cleaning up temporary files, and summarizing results.]",
-                                TOOL_BUDGET_LIMIT - call_number
-                            ));
-                        }
                         res
                     }
                 };
@@ -1652,32 +1616,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                 .await?;
             }
 
-            if let Some(warning_text) = pending_budget_warning.take() {
-                let warning_for_chunk = warning_text.clone();
-                let notice_msg = AgentMessage {
-                    role: "user".to_string(),
-                    content: vec![ContentPart::Text { text: warning_text }],
-                    tool_call_id: None,
-                    tool_name: None,
-                    is_error: false,
-                    stop_reason: None,
-                    usage: None,
-                };
-                with_storage(&storage, move |store| {
-                    store.append_entry("aetheio.notice", &notice_msg)?;
-                    Ok(())
-                })
-                .await?;
-                emit_chunk(
-                    app,
-                    turn_id,
-                    &input.session_id,
-                    PiTurnChunk::Notice {
-                        content: warning_for_chunk,
-                    },
-                );
-            }
-
             let steer_items = coordinator.drain_steer(&input.session_id).await;
             if !steer_items.is_empty() {
                 for steer_text in steer_items {
@@ -1737,7 +1675,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
     );
 
     // Single aetheio.recovery pass when the model finished calling tools with no written answer.
-    if !has_answer && !skip_recovery && !cancel.is_cancelled() && !guard.is_force_synthesis().await {
+    if !has_answer && !skip_recovery && !cancel.is_cancelled() {
         let mut progress_parts = Vec::new();
         if !last_tool.is_empty() {
             progress_parts.push(format!("Last tool: {last_tool}."));

@@ -1,15 +1,9 @@
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
 pub const MAX_FINGERPRINT_CHARS: usize = 2_000;
-pub const TOOL_BUDGET_WARNING: u32 = 1500;
-pub const TOOL_BUDGET_LIMIT: u32 = 2000;
-pub const TOOL_BUDGET_CLEANUP_RESERVE: u32 = 100;
-pub const STALL_FORCE_SYNTHESIS_THRESHOLD: u32 = 40;
-pub const REQUEST_FORCE_SYNTHESIS_THRESHOLD: u32 = 2400;
-pub const REQUEST_HARD_LIMIT: u32 = 2500;
 pub const MAX_OUTPUT_TOKENS: usize = 163_840;
 pub const MAX_TOOL_ARGUMENT_CHARS: usize = 9_600_000;
 pub const TOOL_PAYLOAD_ERROR_KEY: &str = "__aetheio_payload_error";
@@ -376,19 +370,9 @@ pub enum GuardPreCheck {
 #[derive(Default)]
 pub struct GuardState {
     pub seen: HashSet<String>,
-    pub failures: HashMap<String, u32>,
-    pub edit_fail_cycles: HashMap<String, u32>,
-    pub last_edit_path: Option<String>,
-    pub pending_edit_by_fp: HashMap<String, String>,
     pub tool_calls: u32,
-    pub stalled: u32,
-    pub requests: u32,
-    pub force_synthesis: bool,
     pub carried_files_cleared: bool,
 }
-
-const EDIT_FAIL_CYCLE_LIMIT: u32 = 10;
-const IDENTICAL_FAILURE_LIMIT: u32 = 6;
 
 fn is_exempt_from_dedupe(tool_name: &str, args: &Value) -> bool {
     if tool_name != "manage_process" {
@@ -401,41 +385,6 @@ fn is_exempt_from_dedupe(tool_name: &str, args: &Value) -> bool {
         .trim()
         .to_ascii_lowercase();
     matches!(action.as_str(), "list" | "output")
-}
-
-fn is_cleanup_call(tool_name: &str, args: &Value) -> bool {
-    match tool_name {
-        "manage_file" => args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .is_some_and(|a| a.trim().eq_ignore_ascii_case("delete")),
-        "run_command" => {
-            let cmd = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            cmd.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-                .any(|tok| {
-                    matches!(
-                        tok,
-                        "remove-item" | "ri" | "rm" | "del" | "rmdir" | "rd" | "erase"
-                    )
-                })
-        }
-        _ => false,
-    }
-}
-
-fn normalized_edit_target(tool_name: &str, args: &Value) -> Option<String> {
-    if !matches!(tool_name, "edit_file" | "write_file") {
-        return None;
-    }
-    let path = args.get("path")?.as_str()?.trim();
-    if path.is_empty() {
-        return None;
-    }
-    Some(path.replace('\\', "/").trim_start_matches("./").to_lowercase())
 }
 
 pub struct ToolGuard {
@@ -457,66 +406,20 @@ impl ToolGuard {
         }
     }
 
-    pub async fn check_before_request(&self) -> Result<bool, String> {
-        let mut s = self.state.lock().await;
-        s.requests += 1;
-        if s.requests > REQUEST_HARD_LIMIT {
-            return Err(
-                "Agent stopped after exceeding its hard request limit. Saved files are retained; retry with the specific remaining task."
-                    .to_string(),
-            );
-        }
-        if s.requests > REQUEST_FORCE_SYNTHESIS_THRESHOLD
-            || s.stalled >= STALL_FORCE_SYNTHESIS_THRESHOLD
-            || s.force_synthesis
-        {
-            s.force_synthesis = true;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    pub async fn is_force_synthesis(&self) -> bool {
-        self.state.lock().await.force_synthesis
-    }
-
     pub async fn is_carried_files_cleared(&self) -> bool {
         self.state.lock().await.carried_files_cleared
     }
 
     pub async fn pre_check(&self, tool_name: &str, args: &Value) -> GuardPreCheck {
-        let mut s = self.state.lock().await;
-        if s.force_synthesis {
-            return GuardPreCheck::Block(
-                "Tool execution disabled for this turn: execution limit or stall threshold reached. Do not call tools; write your final response now."
-                    .to_string(),
-            );
-        }
-
         if let Some(err) = check_payload_error_marker(tool_name, args) {
             return GuardPreCheck::Block(err);
         }
 
+        let mut s = self.state.lock().await;
         let key = tool_call_fingerprint(tool_name, args);
-        let edit_target = normalized_edit_target(tool_name, args);
-        if let Some(ref target) = edit_target {
-            if s.edit_fail_cycles.get(target).copied().unwrap_or(0) >= EDIT_FAIL_CYCLE_LIMIT {
-                s.stalled += 1;
-                return GuardPreCheck::Block(format!(
-                    "{tool_name} on \"{target}\" has hit {EDIT_FAIL_CYCLE_LIMIT} consecutive edit/failure cycles without passing checks. Stop repeating edits to this file; re-read the relevant section, diagnose the root cause, or report the concrete blocker."
-                ));
-            }
-        }
-        if s.failures.get(&key).copied().unwrap_or(0) >= IDENTICAL_FAILURE_LIMIT {
-            s.stalled += 1;
-            return GuardPreCheck::Block(format!(
-                "{tool_name} failed {IDENTICAL_FAILURE_LIMIT} times with identical arguments. Do not retry unchanged; inspect the error, change the approach, or report the specific blocker and unfinished work."
-            ));
-        }
 
         let exempt_from_dedupe = is_exempt_from_dedupe(tool_name, args);
         if !exempt_from_dedupe && s.seen.contains(&key) {
-            s.stalled += 1;
             return GuardPreCheck::SkipDuplicate {
                 ui_summary: format!(
                     "Skipped a repeated {tool_name} call: already called {tool_name} with these exact arguments."
@@ -528,19 +431,9 @@ impl ToolGuard {
         }
 
         let calls = s.tool_calls + 1;
-        let hard_cap = TOOL_BUDGET_LIMIT + TOOL_BUDGET_CLEANUP_RESERVE;
-        if calls > hard_cap || (calls > TOOL_BUDGET_LIMIT && !is_cleanup_call(tool_name, args)) {
-            return GuardPreCheck::Block(format!(
-                "Tool budget exhausted ({TOOL_BUDGET_LIMIT} calls this turn; {TOOL_BUDGET_CLEANUP_RESERVE} cleanup calls reserved for deletions). Do not call more tools; write the final answer with the work completed, what you checked, and any concrete blocker."
-            ));
-        }
-
         s.tool_calls = calls;
         if !exempt_from_dedupe {
             s.seen.insert(key.clone());
-        }
-        if let Some(target) = edit_target {
-            s.pending_edit_by_fp.insert(key.clone(), target);
         }
 
         let is_mutating_cmd = match tool_name {
@@ -573,7 +466,7 @@ impl ToolGuard {
         fingerprint: &str,
         is_mutating_cmd: bool,
         is_error: bool,
-        made_progress: Option<bool>,
+        _made_progress: Option<bool>,
     ) {
         let mut s = self.state.lock().await;
         let may_mutate = !is_error && is_mutating_tool(tool_name) && is_mutating_cmd;
@@ -583,37 +476,8 @@ impl ToolGuard {
             s.carried_files_cleared = true;
         }
 
-        let edit_path = s.pending_edit_by_fp.remove(fingerprint);
-        if let Some(ref p) = edit_path {
-            s.last_edit_path = Some(p.clone());
-        }
-
         if is_error {
             s.seen.remove(fingerprint);
-            let count = s.failures.entry(fingerprint.to_string()).or_insert(0);
-            *count += 1;
-            s.stalled += 1;
-            // Track edit -> fail oscillations independently of `seen` clearing on edits.
-            if let Some(p) = edit_path.or_else(|| {
-                if tool_name == "run_command" && is_mutating_cmd {
-                    s.last_edit_path.clone()
-                } else {
-                    None
-                }
-            }) {
-                *s.edit_fail_cycles.entry(p).or_insert(0) += 1;
-            }
-        } else if made_progress == Some(false) {
-            s.failures.remove(fingerprint);
-            s.stalled += 1;
-        } else {
-            s.failures.remove(fingerprint);
-            s.stalled = 0;
-            if tool_name == "run_command" && is_mutating_cmd {
-                if let Some(p) = s.last_edit_path.take() {
-                    s.edit_fail_cycles.remove(&p);
-                }
-            }
         }
     }
 
@@ -663,33 +527,6 @@ mod tests {
         assert!(!is_read_only_command("ls ../other_repo"));
         assert!(is_read_only_command("cat src/main.rs"));
         assert!(is_read_only_command("rg foo src/"));
-    }
-
-    #[tokio::test]
-    async fn guard_blocks_edit_fail_oscillation() {
-        let guard = ToolGuard::new();
-        for i in 0..EDIT_FAIL_CYCLE_LIMIT {
-            let edit_args = json!({ "path": "src/app.rs", "old_text": format!("v{i}"), "new_text": format!("v{}", i + 1) });
-            let GuardPreCheck::Proceed { fingerprint: efp, is_mutating_cmd: em, .. } =
-                guard.pre_check("edit_file", &edit_args).await
-            else {
-                panic!("expected edit proceed on iteration {i}");
-            };
-            guard.post_record("edit_file", &efp, em, false, None).await;
-
-            let cmd_args = json!({ "command": format!("cargo test --test suite_{i}") });
-            let GuardPreCheck::Proceed { fingerprint: cfp, is_mutating_cmd: cm, .. } =
-                guard.pre_check("run_command", &cmd_args).await
-            else {
-                panic!("expected cmd proceed on iteration {i}");
-            };
-            guard.post_record("run_command", &cfp, cm, true, None).await;
-        }
-        let next_edit = json!({ "path": "src/app.rs", "old_text": "final", "new_text": "boom" });
-        assert!(matches!(
-            guard.pre_check("edit_file", &next_edit).await,
-            GuardPreCheck::Block(_)
-        ));
     }
 
     #[test]
@@ -762,31 +599,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_budget_reserves_cleanup_allowance_after_limit() {
-        let guard = ToolGuard::new();
-        guard.state.lock().await.tool_calls = TOOL_BUDGET_LIMIT;
-
-        let read_args = json!({ "path": "src/main.rs" });
-        assert!(matches!(
-            guard.pre_check("read_file", &read_args).await,
-            GuardPreCheck::Block(_)
-        ));
-
-        let del_args = json!({ "action": "delete", "path": "tmp/scratch.txt" });
-        assert!(matches!(
-            guard.pre_check("manage_file", &del_args).await,
-            GuardPreCheck::Proceed { .. }
-        ));
-
-        let rm_args = json!({ "command": "Remove-Item -Force tmp/out.log" });
-        assert!(matches!(
-            guard.pre_check("run_command", &rm_args).await,
-            GuardPreCheck::Proceed { .. }
-        ));
-    }
-
-    #[tokio::test]
-    async fn guard_blocks_identical_failures_at_limit_and_skips_duplicates() {
+    async fn guard_skips_duplicates_and_clears_on_mutation() {
         let guard = ToolGuard::new();
         let args = json!({ "path": "a.txt" });
 
@@ -813,21 +626,6 @@ mod tests {
         assert!(matches!(
             guard.pre_check("read_file", &args).await,
             GuardPreCheck::Proceed { .. }
-        ));
-
-        // IDENTICAL_FAILURE_LIMIT failures with identical args -> blocked
-        let fail_args = json!({ "path": "missing.txt" });
-        for _ in 0..IDENTICAL_FAILURE_LIMIT {
-            let GuardPreCheck::Proceed { fingerprint: fp, .. } =
-                guard.pre_check("read_file", &fail_args).await
-            else {
-                panic!("expected proceed");
-            };
-            guard.post_record("read_file", &fp, false, true, None).await;
-        }
-        assert!(matches!(
-            guard.pre_check("read_file", &fail_args).await,
-            GuardPreCheck::Block(_)
         ));
     }
 }

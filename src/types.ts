@@ -114,6 +114,8 @@ export interface ChatMessage {
   sources?: Array<{ title: string; url: string }>;
   enabledTools?: string[];
   toolCalls?: ToolCallItem[];
+  /** Parallel sub-agent runs launched during this turn, rendered outside the thinking trail. */
+  subAgents?: SubAgentRun[];
   /**
    * Prose the model wrote before a tool round, e.g. "I'll build the page next".
    * It is process commentary, not the reply: the visible answer is `text`, and
@@ -151,6 +153,26 @@ export interface ToolCallItem {
   status?: 'executing' | 'completed' | 'error';
   step?: number;
   /** Wall-clock when the call started; the trail shows the duration. */
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export type SubAgentKind = 'explorer' | 'general';
+export type SubAgentStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface SubAgentRun {
+  batchId: string;
+  id: string;
+  kind: SubAgentKind;
+  label: string;
+  task: string;
+  status: SubAgentStatus;
+  activity?: string;
+  report?: string;
+  error?: string;
+  steps: number;
+  toolCalls: number;
+  batchTotal: number;
   startedAt?: number;
   endedAt?: number;
 }

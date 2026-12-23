@@ -576,20 +576,27 @@ pub fn native_tool_definitions(allow_commands: bool) -> Vec<ToolDefinition> {
 
     defs.push(ToolDefinition {
         name: "delegate_task".to_string(),
-        description: "Fan out 1 to 4 concurrent read-only research sub-tasks (allowed tools: read_file, list_dir, search; max 15 steps each). Use to investigate independent files or questions in parallel and keep main context concise.".to_string(),
+        description: "Spawn 1 to 10 sub-agents to run concurrently in parallel. Each sub-agent has a type: \"explorer\" (read-only: read_file, list_dir, search) or \"general\" (full capability: explore, edit, write, run commands). All spawned sub-agents run continuously in parallel until EVERY sub-agent finishes; you only resume once all are complete, receiving all detailed reports together. Use for independent research, analysis, or implementation tasks.".to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
                 "tasks": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 4,
-                    "description": "Read-only sub-tasks to run concurrently.",
+                    "maxItems": 10,
+                    "description": "Sub-agent tasks to run concurrently in parallel (up to 10). All must finish before results are returned together.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "id": { "type": "string", "description": "Optional short identifier for the sub-task." },
-                            "task": { "type": "string", "description": "Clear research question or inspection goal." },
+                            "id": { "type": "string", "description": "Optional short unique identifier for the sub-agent." },
+                            "type": {
+                                "type": "string",
+                                "enum": ["explorer", "general"],
+                                "default": "explorer",
+                                "description": "Sub-agent type: \"explorer\" for read-only research/exploration, or \"general\" for full capability (explore, edit, run tools)."
+                            },
+                            "label": { "type": "string", "description": "Optional short display label describing the sub-agent's role." },
+                            "task": { "type": "string", "description": "Clear, complete task instructions for the sub-agent." },
                             "focus_paths": {
                                 "type": "array",
                                 "items": { "type": "string" },
