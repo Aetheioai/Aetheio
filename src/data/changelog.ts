@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.30.0';
+export const APP_VERSION = '0.31.0';
 
 interface ChangelogRelease {
   version: string;
@@ -9,6 +9,21 @@ interface ChangelogRelease {
 
 /** Newest first. Keep the latest entry in step with APP_VERSION. */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: '0.31.0',
+    date: '2026-12-23',
+    title: 'Parallel Sub-Agents, Built-In Browser Automation & Local Memory',
+    changes: [
+      'Added built-in headless browser automation for navigating pages, clicking, typing, scrolling, evaluating JavaScript, capturing screenshots, and inspecting console or network errors.',
+      'Upgraded sub-agent orchestration to run up to 10 concurrent explorer (read-only) and general (full-capability) sub-agents in parallel, returning combined reports once all finish.',
+      'Added a dedicated Sub-Agent Panel displaying live status, activity, step counts, and reports outside the thinking trail, with clean handling for interrupted or failed runs.',
+      'Removed hard tool-budget, request, stall, and repeat-failure caps so long autonomous tasks can run to completion.',
+      'Added fast zero-LLM local memory search (SQLite FTS5) and user-editable per-project memory notes.',
+      'Added per-file Revert with confirmation in the Review panel, per-message checkpoints, and persisted "Undo to this point" in the message action bar.',
+      'Added workspace isolation and permission modes (request review, auto, and turbo), MCP Reconnect all with preserved connection error messages, and automatic recovery of legacy local chat sessions.',
+      'Replaced blurry token fade-in with a crisp 60fps typewriter streaming animation, added official light/dark logos for 29 providers, and fixed model variant suffix formatting (e.g. :free → (Free)).',
+    ],
+  },
   {
     version: '0.30.0',
     date: '2026-12-21',
