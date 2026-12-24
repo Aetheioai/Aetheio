@@ -1472,7 +1472,13 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                         };
 
                         guard
-                            .post_record(&tool_name, &fingerprint, is_mutating_cmd, res.is_error)
+                            .post_record_with_output(
+                                &tool_name,
+                                &fingerprint,
+                                is_mutating_cmd,
+                                res.is_error,
+                                Some(&res.text),
+                            )
                             .await;
                         res
                     }

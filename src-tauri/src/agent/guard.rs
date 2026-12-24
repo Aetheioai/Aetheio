@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -7,6 +7,11 @@ pub const MAX_FINGERPRINT_CHARS: usize = 2_000;
 pub const MAX_OUTPUT_TOKENS: usize = 163_840;
 pub const MAX_TOOL_ARGUMENT_CHARS: usize = 9_600_000;
 pub const TOOL_PAYLOAD_ERROR_KEY: &str = "__aetheio_payload_error";
+pub const MAX_IDENTICAL_FAILURES: u32 = 3;
+pub const MAX_CONSECUTIVE_SKIPS: u32 = 3;
+const MAX_RECENT_CALLS: usize = 24;
+const MAX_CYCLE_PERIOD: usize = 6;
+const MIN_CYCLE_REPEATS: usize = 3;
 
 const FNV_OFFSET: u32 = 0x811c_9dc5;
 const FNV_PRIME: u32 = 0x0100_0193;
@@ -373,6 +378,59 @@ pub struct GuardState {
     /// Sub-agents spawned this turn. A file mutation clears `seen`, so without a
     /// cumulative cap the same delegation can be replayed for full cost.
     pub delegated_subagents: u32,
+    /// Consecutive identical failures per fingerprint: `(count, last_outcome_hash)`.
+    pub failure_streaks: HashMap<String, (u32, u32)>,
+    /// Sliding window of `(fingerprint, outcome_hash)` kept across mutations so
+    /// oscillating `edit -> fail -> edit -> fail` cycles are caught.
+    pub recent_calls: VecDeque<(String, u32)>,
+    /// Consecutive `SkipDuplicate` responses without a proceeding call.
+    pub consecutive_skips: u32,
+}
+
+fn outcome_hash(is_error: bool, output: Option<&str>) -> u32 {
+    let mut hash = FNV_OFFSET ^ u32::from(is_error);
+    hash = hash.wrapping_mul(FNV_PRIME);
+    if let Some(text) = output {
+        for ch in text.chars().take(MAX_FINGERPRINT_CHARS) {
+            hash ^= ch as u32;
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    }
+    hash
+}
+
+/// Returns the repeating cycle length when the tail of `recent` ends with
+/// `MIN_CYCLE_REPEATS` identical `(fingerprint, outcome_hash)` blocks and
+/// `next_fp` would begin another repetition.
+fn detect_repeating_cycle(recent: &VecDeque<(String, u32)>, next_fp: &str) -> Option<usize> {
+    let len = recent.len();
+    for period in 2..=MAX_CYCLE_PERIOD {
+        let needed = period * MIN_CYCLE_REPEATS;
+        if len < needed {
+            continue;
+        }
+        let start = len - needed;
+        if recent[start].0 != next_fp {
+            continue;
+        }
+        let mut all_match = true;
+        for offset in 0..period {
+            let expected = &recent[start + offset];
+            for rep in 1..MIN_CYCLE_REPEATS {
+                if &recent[start + rep * period + offset] != expected {
+                    all_match = false;
+                    break;
+                }
+            }
+            if !all_match {
+                break;
+            }
+        }
+        if all_match {
+            return Some(period);
+        }
+    }
+    None
 }
 
 /// Total sub-agents one turn may spawn, across every `delegate_task` call.
@@ -504,11 +562,28 @@ impl ToolGuard {
         let mut s = self.state.lock().await;
         let key = tool_call_fingerprint(tool_name, args);
 
+        if let Some(&(count, _)) = s.failure_streaks.get(&key) {
+            if count >= MAX_IDENTICAL_FAILURES {
+                s.consecutive_skips = 0;
+                return GuardPreCheck::Block(format!(
+                    "Blocked {tool_name}: this exact call failed {count} times in a row with the same error. Change the arguments or approach instead of retrying it."
+                ));
+            }
+        }
+
         // A correctness guard, not a budget: an identical call whose result is
         // already in context can never produce new information, so replaying it
         // only burns passes. Resets on the next turn and after a mutation.
         let exempt_from_dedupe = is_exempt_from_dedupe(tool_name, args);
         if !exempt_from_dedupe && s.seen.contains(&key) {
+            s.consecutive_skips = s.consecutive_skips.saturating_add(1);
+            if s.consecutive_skips >= MAX_CONSECUTIVE_SKIPS {
+                let skips = s.consecutive_skips;
+                s.consecutive_skips = 0;
+                return GuardPreCheck::Block(format!(
+                    "Blocked {tool_name}: repeated already-answered calls {skips} times in a row. Stop repeating identical calls and either try a different action or write the reply."
+                ));
+            }
             return GuardPreCheck::SkipDuplicate {
                 ui_summary: format!(
                     "Skipped a repeated {tool_name} call: already called {tool_name} with these exact arguments."
@@ -518,6 +593,19 @@ impl ToolGuard {
                 ),
             };
         }
+
+        if let Some(period) = detect_repeating_cycle(&s.recent_calls, &key) {
+            s.consecutive_skips = 0;
+            // Drop one repetition so a genuinely different attempt can proceed cleanly.
+            for _ in 0..period {
+                s.recent_calls.pop_back();
+            }
+            return GuardPreCheck::Block(format!(
+                "Blocked {tool_name}: detected a repeating {period}-step loop producing the same result {MIN_CYCLE_REPEATS} times in a row. Change strategy instead of repeating the same cycle."
+            ));
+        }
+
+        s.consecutive_skips = 0;
 
         if !exempt_from_dedupe {
             s.seen.insert(key.clone());
@@ -569,17 +657,49 @@ impl ToolGuard {
         is_mutating_cmd: bool,
         is_error: bool,
     ) {
+        self.post_record_with_output(tool_name, fingerprint, is_mutating_cmd, is_error, None)
+            .await;
+    }
+
+    pub async fn post_record_with_output(
+        &self,
+        tool_name: &str,
+        fingerprint: &str,
+        is_mutating_cmd: bool,
+        is_error: bool,
+        output: Option<&str>,
+    ) {
         let mut s = self.state.lock().await;
+        let out_hash = outcome_hash(is_error, output);
         let may_mutate = !is_error && is_mutating_tool(tool_name) && is_mutating_cmd;
 
         if may_mutate {
             s.seen.clear();
+            s.failure_streaks.clear();
             s.carried_files_cleared = true;
         }
 
         if is_error {
-            s.seen.remove(fingerprint);
+            let entry = s
+                .failure_streaks
+                .entry(fingerprint.to_string())
+                .or_insert((0, out_hash));
+            if entry.1 == out_hash {
+                entry.0 = entry.0.saturating_add(1);
+            } else {
+                *entry = (1, out_hash);
+            }
+            if entry.0 < MAX_IDENTICAL_FAILURES {
+                s.seen.remove(fingerprint);
+            }
+        } else {
+            s.failure_streaks.remove(fingerprint);
         }
+
+        if s.recent_calls.len() >= MAX_RECENT_CALLS {
+            s.recent_calls.pop_front();
+        }
+        s.recent_calls.push_back((fingerprint.to_string(), out_hash));
     }
 
     pub fn barrier(&self) -> &Arc<RwLock<()>> {
@@ -813,5 +933,97 @@ mod tests {
         });
         assert_eq!(mutation_targets("apply_patch", &patch), vec!["src/x.rs", "src/y.rs"]);
         assert!(mutation_targets("read_file", &json!({ "path": "a.txt" })).is_empty());
+    }
+
+    #[tokio::test]
+    async fn repeated_identical_failures_block_after_streak_and_reset_on_new_error() {
+        let guard = ToolGuard::new();
+        let args = json!({ "path": "missing.txt" });
+
+        // Changing error resets the streak and stays allowed.
+        for err_msg in ["err-a", "err-b", "err-c"] {
+            let GuardPreCheck::Proceed { fingerprint, .. } = guard.pre_check("read_file", &args).await else {
+                panic!("expected proceed when error changes");
+            };
+            guard
+                .post_record_with_output("read_file", &fingerprint, false, true, Some(err_msg))
+                .await;
+        }
+
+        // Same error MAX_IDENTICAL_FAILURES times in a row triggers a block.
+        for _ in 0..MAX_IDENTICAL_FAILURES {
+            let GuardPreCheck::Proceed { fingerprint, .. } = guard.pre_check("read_file", &args).await else {
+                panic!("expected proceed before streak limit");
+            };
+            guard
+                .post_record_with_output("read_file", &fingerprint, false, true, Some("same-err"))
+                .await;
+        }
+
+        assert!(matches!(
+            guard.pre_check("read_file", &args).await,
+            GuardPreCheck::Block(msg) if msg.contains("failed 3 times")
+        ));
+    }
+
+    #[tokio::test]
+    async fn repeating_mutating_cycle_is_blocked() {
+        let guard = ToolGuard::new();
+        let edit_args = json!({ "path": "a.rs", "oldText": "x", "newText": "y" });
+        let test_args = json!({ "command": "cargo test" });
+
+        for _ in 0..MIN_CYCLE_REPEATS {
+            let GuardPreCheck::Proceed { fingerprint: efp, is_mutating_cmd: em, .. } =
+                guard.pre_check("edit_file", &edit_args).await
+            else {
+                panic!("expected edit_file to proceed");
+            };
+            guard
+                .post_record_with_output("edit_file", &efp, em, false, Some("edited"))
+                .await;
+
+            let GuardPreCheck::Proceed { fingerprint: tfp, is_mutating_cmd: tm, .. } =
+                guard.pre_check("run_command", &test_args).await
+            else {
+                panic!("expected run_command to proceed");
+            };
+            guard
+                .post_record_with_output("run_command", &tfp, tm, true, Some("test failed"))
+                .await;
+        }
+
+        assert!(matches!(
+            guard.pre_check("edit_file", &edit_args).await,
+            GuardPreCheck::Block(msg) if msg.contains("repeating 2-step loop")
+        ));
+
+        // After the block clears one repetition, a different call proceeds.
+        assert!(matches!(
+            guard.pre_check("edit_file", &json!({ "path": "b.rs", "oldText": "x", "newText": "z" })).await,
+            GuardPreCheck::Proceed { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn consecutive_duplicate_skips_escalate_to_block() {
+        let guard = ToolGuard::new();
+        let args = json!({ "path": "a.txt" });
+
+        let GuardPreCheck::Proceed { fingerprint, .. } = guard.pre_check("read_file", &args).await else {
+            panic!("expected initial proceed");
+        };
+        guard.post_record("read_file", &fingerprint, false, false).await;
+
+        for _ in 0..(MAX_CONSECUTIVE_SKIPS - 1) {
+            assert!(matches!(
+                guard.pre_check("read_file", &args).await,
+                GuardPreCheck::SkipDuplicate { .. }
+            ));
+        }
+
+        assert!(matches!(
+            guard.pre_check("read_file", &args).await,
+            GuardPreCheck::Block(msg) if msg.contains("already-answered calls")
+        ));
     }
 }
