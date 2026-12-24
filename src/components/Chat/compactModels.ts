@@ -1,5 +1,5 @@
 import type { AnyProviderId } from '../../config/byokProviders';
-import { deriveModelLabel } from '../../config/models';
+import { deriveModelLabel, modelVariantSuffix } from '../../config/models';
 import { cleanModelName } from './modelSearch';
 
 export interface SavedModel {
@@ -30,21 +30,45 @@ const VENDOR_PREFIX_PATTERNS = VENDOR_PREFIXES.map(
 
 export function modelDisplayName(name: string, modelId?: string): string {
   let display = cleanModelName(name || '').trim();
-  if (!display && modelId) display = deriveModelLabel(modelId);
+  // `deriveModelLabel` already renders the variant suffix, so the canonical
+  // append below only applies to a name that came from the catalog.
+  let derivedFromId = false;
+  if (!display && modelId) {
+    display = deriveModelLabel(modelId);
+    derivedFromId = true;
+  }
   if (!display) return 'Model';
 
   if (modelId && display === modelId && modelId.includes('/')) {
     display = deriveModelLabel(modelId);
+    derivedFromId = true;
+  }
+
+  const rawSuffix = modelVariantSuffix(modelId);
+
+  if (!derivedFromId && rawSuffix) {
+    // Drop a variant already baked into the catalog name ("... (free)") so it
+    // is re-rendered once in canonical form below.
+    const suffixWords = rawSuffix.replace(/[()]/g, ' ').trim().split(/\s+/);
+    const trailing = new RegExp(
+      `\\s*(?:\\(${suffixWords.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\)\\s*\\(?')}\\))\\s*$`,
+      'i'
+    );
+    display = display.replace(trailing, '').trim();
   }
 
   for (const re of VENDOR_PREFIX_PATTERNS) {
     if (re.test(display)) {
-      const stripped = display.replace(re, '');
+      const stripped = display.replace(re, '').trim();
       // Only strip when a multi-word model name remains ("GPT-6 Luna", not "Large").
-      if (stripped.trim().split(/\s+/).length >= 2) display = stripped;
-      break;
+      if (stripped.split(/\s+/).length >= 2) {
+        display = stripped;
+        break;
+      }
+      // Rejected strip: keep looking at the remaining prefixes.
     }
   }
 
-  return display.trim() || name || modelId || 'Model';
+  const base = display.trim() || name || modelId || 'Model';
+  return !derivedFromId && rawSuffix ? `${base} ${rawSuffix}` : base;
 }

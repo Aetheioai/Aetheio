@@ -310,11 +310,29 @@ pub fn build_namespaced_tool_name(server_id: &str, tool_name: &str) -> String {
     )
 }
 
+/// Keys whose values are credentials and must never leave the backend.
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let lower = lower.replace(['-', '_'], "");
+    lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("apikey")
+        || lower.contains("authorization")
+        || lower.contains("cookie")
+        || lower.contains("credential")
+        || lower == "key"
+        || lower.ends_with("key")
+}
+
 fn redact_map(map: &HashMap<String, String>) -> HashMap<String, String> {
     map.iter()
         .map(|(k, v)| {
-            let redacted = if v.is_empty() {
-                String::new()
+            // Non-secret values (PATH, LOG_LEVEL, ...) round-trip unchanged so the
+            // settings form shows them and an edit does not re-send a sentinel.
+            let redacted = if v.is_empty() || !is_secret_key(k) {
+                v.clone()
             } else {
                 REDACTED_SENTINEL.to_string()
             };
@@ -351,6 +369,9 @@ fn merge_redacted_secrets(
         .iter()
         .map(|(k, v)| {
             if v == REDACTED_SENTINEL {
+                // Only restore a value the key actually had before. A brand-new
+                // key carrying the sentinel was never populated, so it stays empty
+                // instead of silently inheriting another key's value.
                 let preserved = existing.get(k).cloned().unwrap_or_default();
                 (k.clone(), preserved)
             } else {
@@ -395,8 +416,28 @@ pub fn load_mcp_configs(app_data_dir: &Path) -> Result<Vec<McpServerConfig>, Str
     if raw.trim().is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_str::<Vec<McpServerConfig>>(&raw)
-        .map_err(|e| format!("Failed to parse MCP configuration: {e}"))
+    match serde_json::from_str::<Vec<McpServerConfig>>(&raw) {
+        Ok(configs) => Ok(configs),
+        Err(e) => {
+            // One malformed entry must not make the whole MCP panel unreadable.
+            // Keep every entry that still parses.
+            let Ok(items) = serde_json::from_str::<Vec<Value>>(&raw) else {
+                return Err(format!("Failed to parse MCP configuration: {e}"));
+            };
+            let mut configs = Vec::new();
+            let mut skipped = 0usize;
+            for item in items {
+                match serde_json::from_value::<McpServerConfig>(item) {
+                    Ok(cfg) => configs.push(cfg),
+                    Err(_) => skipped += 1,
+                }
+            }
+            if skipped > 0 {
+                eprintln!("[mcp] Skipped {skipped} malformed server configuration(s).");
+            }
+            Ok(configs)
+        }
+    }
 }
 
 pub fn save_mcp_configs(app_data_dir: &Path, configs: &[McpServerConfig]) -> Result<(), String> {
@@ -554,7 +595,6 @@ fn parse_tool_call_result(result: &Value) -> ToolExecutionResult {
         images,
         is_error,
         ui_summary: None,
-        made_progress: Some(!is_error),
         sources: Vec::new(),
         attachments: Vec::new(),
     }
@@ -748,12 +788,15 @@ impl StdioConnection {
     }
 
     async fn close(&self) {
-        self.reader_task.abort();
-        self.stderr_task.abort();
+        // Kill first so the reader/stderr tasks drain the last output before we
+        // abort them; aborting first loses the final stderr tail.
         crate::native_exec::kill_process_tree(self.pid).await;
         let mut child = self.child.lock().await;
         let _ = child.kill().await;
         let _ = child.wait().await;
+        drop(child);
+        self.reader_task.abort();
+        self.stderr_task.abort();
     }
 }
 
@@ -965,6 +1008,11 @@ pub struct McpManager {
     connections: Mutex<HashMap<String, ConnectedServer>>,
     errors: RwLock<HashMap<String, String>>,
     catalog: RwLock<ToolCatalog>,
+    /// Per-server lifecycle gate. Connect/disconnect take the write lock so two
+    /// lifecycle ops for the same id cannot both spawn a child; `call_tool`
+    /// takes a read lock so a reconnect waits for in-flight calls to finish
+    /// instead of closing the connection underneath them.
+    server_gates: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
 }
 
 impl Default for McpManager {
@@ -985,7 +1033,17 @@ impl McpManager {
             connections: Mutex::new(HashMap::new()),
             errors: RwLock::new(HashMap::new()),
             catalog: RwLock::new(ToolCatalog::default()),
+            server_gates: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn server_gate(&self, server_id: &str) -> Arc<tokio::sync::RwLock<()>> {
+        let mut gates = self.server_gates.lock().await;
+        Arc::clone(
+            gates
+                .entry(server_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(()))),
+        )
     }
 
     pub fn list_tool_definitions(&self) -> Vec<(String, String, ToolDefinition)> {
@@ -1019,9 +1077,7 @@ impl McpManager {
                 continue;
             }
             if let Err(err) = self.connect_server(&config).await {
-                if let Ok(mut errs) = self.errors.write() {
-                    errs.insert(config.id.clone(), err.clone());
-                }
+                // connect_server already records the error for summarize_server.
                 eprintln!(
                     "[mcp] Auto-connect failed for '{}' ({}): {err}",
                     config.name, config.id
@@ -1045,11 +1101,14 @@ impl McpManager {
             return ToolExecutionResult {
                 text: format!("MCP tool '{namespaced_name}' is not connected."),
                 is_error: true,
-                made_progress: Some(false),
                 ..Default::default()
             };
         };
 
+        // Hold the server's gate for the whole call so a reconnect cannot close
+        // the connection mid-request.
+        let gate = self.server_gate(&server_id).await;
+        let _gate = gate.read().await;
         let conn = {
             let guard = self.connections.lock().await;
             guard.get(&server_id).map(|s| Arc::clone(&s.conn))
@@ -1058,7 +1117,6 @@ impl McpManager {
             return ToolExecutionResult {
                 text: format!("MCP server '{server_id}' is not connected."),
                 is_error: true,
-                made_progress: Some(false),
                 ..Default::default()
             };
         };
@@ -1075,13 +1133,18 @@ impl McpManager {
             Err(err) => ToolExecutionResult {
                 text: err,
                 is_error: true,
-                made_progress: Some(false),
                 ..Default::default()
             },
         }
     }
 
     pub async fn disconnect_server(&self, server_id: &str) {
+        let gate = self.server_gate(server_id).await;
+        let _gate = gate.write().await;
+        self.disconnect_server_locked(server_id).await;
+    }
+
+    async fn disconnect_server_locked(&self, server_id: &str) {
         let removed = self.connections.lock().await.remove(server_id);
         if let Ok(mut cat) = self.catalog.write() {
             cat.remove_server(server_id);
@@ -1092,29 +1155,28 @@ impl McpManager {
     }
 
     pub async fn disconnect_all(&self) {
-        let drained: Vec<ConnectedServer> = self
-            .connections
-            .lock()
-            .await
-            .drain()
-            .map(|(_, s)| s)
-            .collect();
+        // Go through each server's gate so in-flight calls finish before close.
+        let ids: Vec<String> = self.connections.lock().await.keys().cloned().collect();
+        for id in ids {
+            self.disconnect_server(&id).await;
+        }
         if let Ok(mut cat) = self.catalog.write() {
             cat.clear();
-        }
-        for server in drained {
-            server.conn.close().await;
         }
     }
 
     pub async fn connect_server(&self, config: &McpServerConfig) -> Result<McpServerSummary, String> {
+        let gate = self.server_gate(&config.id).await;
+        let _gate = gate.write().await;
+        // Always tear down whatever is live for this id, even when validation
+        // fails below: otherwise stale connections and catalog tools survive.
+        self.disconnect_server_locked(&config.id).await;
         if let Err(err) = validate_config(config) {
             if let Ok(mut errs) = self.errors.write() {
                 errs.insert(config.id.clone(), err.clone());
             }
             return Err(err);
         }
-        self.disconnect_server(&config.id).await;
 
         let conn_res = async {
             let conn = match &config.transport {
@@ -1311,6 +1373,9 @@ pub async fn mcp_save_server(
 ) -> Result<McpServerSummary, String> {
     config.id = config.id.trim().to_string();
     config.name = config.name.trim().to_string();
+    if config.id.is_empty() {
+        config.id = format!("srv-{}", uuid::Uuid::new_v4());
+    }
     validate_config(&config)?;
 
     let data_dir = app_data_dir(&app)?;
@@ -1327,6 +1392,15 @@ pub async fn mcp_save_server(
 
     if !config.enabled {
         state.mcp_mgr.disconnect_server(&config.id).await;
+        if let Ok(mut errs) = state.mcp_mgr.errors.write() {
+            errs.remove(&config.id);
+        }
+    } else {
+        // An edited or newly enabled server must be (re)connected with the new
+        // config; leaving the old connection live silently keeps stale tools.
+        if let Ok(summary) = state.mcp_mgr.connect_server(&config).await {
+            return Ok(summary);
+        }
     }
 
     Ok(state.mcp_mgr.summarize_server(&config).await)
@@ -1397,19 +1471,30 @@ pub async fn mcp_reconnect_all(
 ) -> Result<Vec<McpServerSummary>, String> {
     let data_dir = app_data_dir(&app)?;
     let configs = load_mcp_configs(&data_dir)?;
-    let mut summaries = Vec::with_capacity(configs.len());
-    for cfg in &configs {
-        if cfg.enabled {
-            state.mcp_mgr.disconnect_server(&cfg.id).await;
-            match state.mcp_mgr.connect_server(cfg).await {
-                Ok(summary) => summaries.push(summary),
-                Err(_) => summaries.push(state.mcp_mgr.summarize_server(cfg).await),
+
+    // "Reconnect all" is an explicit restart, so every enabled server is
+    // reconnected even when healthy. In-flight tool calls now finish first
+    // because `connect_server` waits on the per-server gate.
+    // Connect enabled servers concurrently: each connect can take up to
+    // CONNECT_TIMEOUT plus tool pagination, so a serial loop stalls for minutes.
+    let outcomes = futures_util::future::join_all(configs.iter().map(|cfg| {
+        let mgr = &state.mcp_mgr;
+        async move {
+            if cfg.enabled {
+                // connect_server tears down the old connection itself.
+                match mgr.connect_server(cfg).await {
+                    Ok(summary) => summary,
+                    Err(_) => mgr.summarize_server(cfg).await,
+                }
+            } else {
+                mgr.summarize_server(cfg).await
             }
-        } else {
-            summaries.push(state.mcp_mgr.summarize_server(cfg).await);
         }
-    }
-    Ok(summaries)
+    }))
+    .await;
+
+    // join_all preserves input order, so the list does not reshuffle in the UI.
+    Ok(outcomes)
 }
 
 #[cfg(test)]
@@ -1612,6 +1697,39 @@ mod tests {
         assert_eq!(contexts[1].id, "z-id");
         assert_eq!(contexts[1].instructions.as_deref(), Some("Zeta hint"));
         assert_eq!(contexts[1].tool_names, vec!["mcp__z-id__tool_b"]);
+    }
+
+    #[test]
+    fn only_secret_looking_keys_are_redacted() {
+        let mut map = HashMap::new();
+        map.insert("API_TOKEN".to_string(), "tok-123".to_string());
+        map.insert("Authorization".to_string(), "Bearer x".to_string());
+        map.insert("PATH".to_string(), "/usr/bin".to_string());
+        map.insert("LOG_LEVEL".to_string(), "debug".to_string());
+
+        let redacted = redact_map(&map);
+        assert_eq!(redacted.get("API_TOKEN").map(String::as_str), Some(REDACTED_SENTINEL));
+        assert_eq!(redacted.get("Authorization").map(String::as_str), Some(REDACTED_SENTINEL));
+        assert_eq!(redacted.get("PATH").map(String::as_str), Some("/usr/bin"));
+        assert_eq!(redacted.get("LOG_LEVEL").map(String::as_str), Some("debug"));
+    }
+
+    #[test]
+    fn malformed_entry_does_not_hide_valid_configs() {
+        let dir = std::env::temp_dir().join(format!("aetheio-mcp-bad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = r#"[
+            {"id":"ok-1","name":"Good","enabled":true,"transport":{"type":"http","url":"https://example.com/mcp","headers":{}}},
+            {"id":"broken","name":"Bad","enabled":true,"transport":{"type":"nope"}},
+            {"id":"ok-2","name":"Also good","enabled":false,"transport":{"type":"http","url":"https://example.org/mcp","headers":{}}}
+        ]"#;
+        std::fs::write(mcp_config_path(&dir), raw).unwrap();
+
+        let configs = load_mcp_configs(&dir).unwrap();
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0].id, "ok-1");
+        assert_eq!(configs[1].id, "ok-2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

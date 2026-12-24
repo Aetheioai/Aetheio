@@ -7,8 +7,6 @@ import {
 
 export const chatSearchTool: AgentTool = {
   name: 'search_chats',
-  countsTowardBudget: false,
-  allowRepeatCalls: true,
   maxOutputChars: 8_000,
   getDefinition: () => ({
     type: 'function',
@@ -65,7 +63,6 @@ export const chatSearchTool: AgentTool = {
         return {
           output: 'search_chats action="read" requires `session_id` from a previous search result.',
           uiSummary: 'Missing chat session id',
-          madeProgress: false,
           failed: true,
         };
       }
@@ -81,7 +78,6 @@ export const chatSearchTool: AgentTool = {
         return {
           output: `Could not find local chat "${sessionId}".`,
           uiSummary: 'Past chat not found',
-          madeProgress: false,
           failed: true,
         };
       }
@@ -99,7 +95,6 @@ export const chatSearchTool: AgentTool = {
       return {
         output: 'search_chats requires a non-empty `query` with keywords to search previous conversations.',
         uiSummary: 'Search query missing',
-        madeProgress: false,
         failed: true,
       };
     }

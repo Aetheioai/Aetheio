@@ -11,7 +11,7 @@ use super::checkpoints::CheckpointManager;
 use super::doctor::run_doctor_checks;
 use super::guard::{is_mutating_tool, is_workspace_tool, GuardPreCheck, ToolGuard};
 use super::mcp::McpManager;
-use super::memory::{execute_memory_search, format_project_notes_block};
+use super::memory::{execute_memory_search, format_project_notes_block, index_turn};
 use super::permission::{PermissionCheckRequest, PermissionCheckResult, PermissionGate};
 use super::prompt::layers::ProjectMemorySource;
 use super::prompt::{
@@ -656,7 +656,7 @@ struct TurnInnerContext<'a> {
     process_mgr: &'a Arc<ProcessManager>,
     mcp_mgr: &'a McpManager,
     checkpoint_mgr: &'a CheckpointManager,
-    browser_mgr: &'a BrowserManager,
+    browser_mgr: &'a Arc<BrowserManager>,
     storage: Arc<Mutex<SessionStorage>>,
     turn_id: &'a str,
     input: &'a PiTurnInput,
@@ -774,13 +774,17 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
         .and_then(|e| e.workspace_root.as_deref());
     let project_notes_block = app.path().app_data_dir().ok().and_then(|data_dir| {
         let pid = workspace_root.unwrap_or("global");
-        format_project_notes_block(&data_dir, pid).or_else(|| {
-            if pid != "global" {
-                format_project_notes_block(&data_dir, "global")
-            } else {
-                None
-            }
-        })
+        format_project_notes_block(&data_dir, pid)
+            .or_else(|| {
+                if pid != "global" {
+                    format_project_notes_block(&data_dir, "global")
+                } else {
+                    None
+                }
+            })
+            // Notes written before the project-id unification are stored under
+            // "default" by Settings; keep them reachable.
+            .or_else(|| format_project_notes_block(&data_dir, "default"))
     });
     let prompt_ctx = PromptContext::from_input(input, &mcp_prompt_servers);
     let mut composer = PromptComposer::default_desktop();
@@ -950,7 +954,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             *step += 1;
 
             let mut messages: Vec<AgentMessage> = with_storage(&storage, |store| {
-                let mut rows = store.list_entries(None, 2_000, true)?;
+                let mut rows = store.list_all_entries(true)?;
                 rows.reverse();
                 Ok(rows.into_iter().map(|e| e.message).collect())
             })
@@ -996,7 +1000,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                         {
                             compacted = true;
                             if let Ok(reloaded) = with_storage(&storage, |store| {
-                                let mut rows = store.list_entries(None, 2_000, true)?;
+                                let mut rows = store.list_all_entries(true)?;
                                 rows.reverse();
                                 Ok(rows.into_iter().map(|e| e.message).collect())
                             })
@@ -1271,12 +1275,10 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                         text: message,
                         is_error: false,
                         ui_summary: Some(ui_summary),
-                        made_progress: Some(false),
                         ..Default::default()
                     },
                     GuardPreCheck::Proceed {
                         fingerprint,
-                        call_number: _,
                         is_mutating_cmd,
                     } => {
                         let res = if tool_name.starts_with("mcp__") {
@@ -1368,6 +1370,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                                 permission_mode: live_mode,
                                                 tool_bridge: Arc::clone(tool_bridge),
                                                 process_mgr: Arc::clone(process_mgr),
+                                                browser_mgr: Arc::clone(browser_mgr),
                                                 workspace_barrier: guard.barrier(),
                                                 session_id: &input.session_id,
                                                 workspace_root,
@@ -1399,7 +1402,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                                 report.checks.iter().filter(|c| c.passed).count(),
                                                 report.checks.len()
                                             )),
-                                            made_progress: Some(true),
                                             ..Default::default()
                                         }
                                     } else {
@@ -1412,6 +1414,11 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                                         if is_workspace_tool(&tool_name) {
                                             if is_mutating_tool(&tool_name) {
                                                 let _w = guard.barrier().write().await;
+                                                // Holds off a concurrent checkpoint
+                                                // restore for the length of this call.
+                                                let _restore = super::checkpoints::restore_barrier()
+                                                    .read()
+                                                    .await;
                                                 execute_native_tool(ExecuteToolRequest {
                                                     app: Some(app),
                                                     tool_bridge,
@@ -1465,13 +1472,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                         };
 
                         guard
-                            .post_record(
-                                &tool_name,
-                                &fingerprint,
-                                is_mutating_cmd,
-                                res.is_error,
-                                res.made_progress,
-                            )
+                            .post_record(&tool_name, &fingerprint, is_mutating_cmd, res.is_error)
                             .await;
                         res
                     }
@@ -1781,6 +1782,22 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             "The model returned no written answer after recovery. Saved files are retained; retry the unfinished request."
                 .to_string(),
         );
+    }
+
+    // Index the finished turn so memory_search has something to search. Runs
+    // after the answer exists, off the turn's critical path.
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        let sid = input.session_id.clone();
+        let mid = input.user_message.id.clone();
+        let user_text = input.user_message.text.clone();
+        let answer = final_assistant
+            .as_ref()
+            .map(assistant_text)
+            .unwrap_or_default();
+        let _ = tokio::task::spawn_blocking(move || {
+            index_turn(&data_dir, &sid, &mid, &user_text, &answer)
+        })
+        .await;
     }
 
     Ok(())

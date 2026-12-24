@@ -50,12 +50,6 @@ export interface AgentToolResult {
     output: string;
     /** Short text for the UI chip; keeps big payloads (skills, search dumps) out of UI state. */
     uiSummary?: string;
-    /**
-     * False when the call changed nothing for the model (e.g. a skill that was
-     * already loaded). Consecutive rounds without progress end the tool loop.
-     * Defaults to true.
-     */
-    madeProgress?: boolean;
     results?: WebSearchResult[];
     engine?: SearchEngineId | null;
     /**
@@ -83,14 +77,6 @@ export interface AgentTool {
     /** Return null when the tool should not be offered this turn (unconfigured, nothing to do...). */
     getDefinition(env: AgentToolEnv): AgentToolDefinition | null;
     execute(args: any, ctx: AgentToolContext): Promise<AgentToolResult> | AgentToolResult;
-    /**
-     * Whether a call consumes the per-turn tool-call budget. Cheap, local,
-     * cap-protected tools (read_skill) opt out so they never starve real work.
-     * Default true.
-     */
-    countsTowardBudget?: boolean;
-    /** Identical repeated calls are normally blocked as loops; set for tools where repeating is legitimate. */
-    allowRepeatCalls?: boolean;
     /** Per-tool output cap in characters; defaults to MAX_TOOL_OUTPUT_CHARS. */
     maxOutputChars?: number;
 }

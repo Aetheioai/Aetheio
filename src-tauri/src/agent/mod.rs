@@ -157,6 +157,7 @@ pub async fn agent_run_turn(
     let mcp_mgr = Arc::clone(&state.mcp_mgr);
     let checkpoint_mgr = Arc::clone(&state.checkpoint_mgr);
     let browser_mgr = Arc::clone(&state.browser_mgr);
+    let browser_cleanup = Arc::clone(&state.browser_mgr);
 
     tokio::spawn(async move {
         let mut done_guard = TurnDoneGuard {
@@ -183,6 +184,7 @@ pub async fn agent_run_turn(
         })
         .await;
         done_guard.disarmed = true;
+        browser_cleanup.close().await;
     });
 
     Ok(())
@@ -251,7 +253,7 @@ pub async fn agent_compact(
         let storage_clone = Arc::clone(&storage);
         tokio::task::spawn_blocking(move || {
             let store = storage_clone.blocking_lock();
-            let mut rows = store.list_entries(None, 2_000, true)?;
+            let mut rows = store.list_all_entries(true)?;
             rows.reverse();
             Ok::<_, String>(rows.into_iter().map(|e| e.message).collect())
         })

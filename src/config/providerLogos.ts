@@ -14,6 +14,16 @@ const color = (slug: string, ext = 'svg'): ProviderLogoPair => ({
 
 const TEMPLATE_LOGOS: Record<string, ProviderLogoPair> = {
   sandbase: color('sandbase'),
+  openrouter: {
+    logo: '/models/openrouter-light.svg',
+    logoDark: '/models/openrouter-dark.svg',
+  },
+  openai: {
+    logo: '/models/openai.webp',
+    logoDark: '/models/openai-dark.webp',
+  },
+  deepseek: { logo: '/models/deepseek-color.webp' },
+  'anthropic-proxy': { logo: '/models/claude-ai-icon.webp' },
   xai: mono('xai'),
   mistral: color('mistral'),
   groq: mono('groq'),
@@ -46,6 +56,11 @@ const TEMPLATE_LOGOS: Record<string, ProviderLogoPair> = {
 
 const MATCH_RULES: Array<[RegExp, string]> = [
   [/sandbase/i, 'sandbase'],
+  // Built-in provider endpoints, detected via the custom-provider URL scanner.
+  [/openrouter\.ai/i, 'openrouter'],
+  [/api\.openai\.com/i, 'openai'],
+  [/api\.deepseek\.com|deepseek\.com/i, 'deepseek'],
+  [/anthropic\.com|anthropic/i, 'anthropic-proxy'],
   [/x\.ai|xai|grok/i, 'xai'],
   [/mistral/i, 'mistral'],
   [/groq/i, 'groq'],
@@ -69,9 +84,11 @@ const MATCH_RULES: Array<[RegExp, string]> = [
   [/huggingface|hugging face/i, 'huggingface'],
   [/siliconflow/i, 'siliconflow'],
   [/fortytwo/i, 'fortytwo'],
-  [/11434|ollama/i, 'ollama'],
-  [/1234|lm ?studio/i, 'lmstudio'],
-  [/8000|vllm/i, 'vllm'],
+  // Ports are matched with a host boundary so a name like "Studio 1234" or a
+  // path containing :8000 does not claim a local-server logo.
+  [/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):11434\b|ollama/i, 'ollama'],
+  [/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):1234\b|lm ?studio/i, 'lmstudio'],
+  [/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):8000\b|vllm/i, 'vllm'],
   [/infron/i, 'infron'],
   [/runcomputer|run ?computer/i, 'runcomputer'],
 ];
@@ -84,9 +101,16 @@ export function getCustomProviderLogo(record: {
   name?: string;
   baseUrl?: string;
 }): ProviderLogoPair | null {
-  const hay = `${record.baseUrl ?? ''} ${record.name ?? ''}`;
+  // A URL match is authoritative; a name-only match is a weaker fallback, so
+  // "Groq Proxy" pointing at another host still gets the Groq logo only when
+  // nothing in the URL matched.
+  const url = record.baseUrl ?? '';
   for (const [re, id] of MATCH_RULES) {
-    if (re.test(hay)) return TEMPLATE_LOGOS[id] ?? null;
+    if (re.test(url)) return TEMPLATE_LOGOS[id] ?? null;
+  }
+  const name = record.name ?? '';
+  for (const [re, id] of MATCH_RULES) {
+    if (re.test(name)) return TEMPLATE_LOGOS[id] ?? null;
   }
   return null;
 }

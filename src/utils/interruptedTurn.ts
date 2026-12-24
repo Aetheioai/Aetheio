@@ -77,11 +77,41 @@ export function repairInterruptedMessages(
     const stalled = options.isGenerating
       ? isStalledCheckpoint(message, now)
       : message.sender === Sender.AI && Boolean(message.isLoading);
-    if (!stalled) return message;
+    if (!stalled) {
+      // A turn that already closed can still carry a sub-agent row whose
+      // completion event died in the stream. Left running it keeps a live
+      // timer and a spinner that nothing will ever clear.
+      const orphaned = settleOrphanedSubAgents(message, now);
+      if (orphaned !== message) repaired.push(orphaned);
+      return orphaned;
+    }
     const settled = settleInterruptedMessage(message, now);
     repaired.push(settled);
     return settled;
   });
 
   return { messages: repaired.length > 0 ? next : messages, repaired };
+}
+
+/**
+ * Close sub-agent rows on a finished message. Only safe once the turn is over:
+ * a live turn still owns its running rows.
+ */
+function settleOrphanedSubAgents(message: ChatMessage, now: number): ChatMessage {
+  if (message.isLoading) return message;
+  if (!message.subAgents?.some((agent) => agent.status === 'running')) return message;
+  return {
+    ...message,
+    subAgents: message.subAgents.map((agent) =>
+      agent.status === 'running'
+        ? {
+            ...agent,
+            status: 'cancelled' as const,
+            activity: undefined,
+            error: agent.error || 'Turn ended before this sub-agent finished.',
+            endedAt: agent.endedAt ?? now,
+          }
+        : agent
+    ),
+  };
 }

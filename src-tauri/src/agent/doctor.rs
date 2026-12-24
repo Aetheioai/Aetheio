@@ -326,7 +326,7 @@ pub async fn run_doctor_checks() -> DoctorReport {
                             ));
                         }
                         guard
-                            .post_record("manage_process", &fingerprint, is_mutating_cmd, false, None)
+                            .post_record("manage_process", &fingerprint, is_mutating_cmd, false)
                             .await;
                     }
                     GuardPreCheck::SkipDuplicate { message, .. } => {

@@ -37,8 +37,8 @@ const MAX_EXEC_TOOL_OUTPUT_LINES: usize = 500;
 const EXEC_STREAM_BUFFER_BYTES: usize = 128_000;
 const EXEC_STREAM_KEEP_BYTES: usize = 64_000;
 const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 60_000;
-const MAX_COMMAND_TIMEOUT_MS: u64 = 300_000;
-const TOOL_BRIDGE_TIMEOUT_SECS: u64 = 120;
+const MAX_COMMAND_TIMEOUT_MS: u64 = 1_800_000;
+const TOOL_BRIDGE_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -426,7 +426,7 @@ pub fn native_tool_definitions(allow_commands: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "command": { "type": "string", "description": "PowerShell 5.1+ command line to execute." },
                     "cwd": { "type": "string", "description": "Working directory (defaults to active folder)." },
-                    "timeout_ms": { "type": "number", "description": "Timeout in milliseconds (default 60000, max 300000); partial output is preserved on timeout." },
+                    "timeout_ms": { "type": "number", "description": "Timeout in milliseconds (default 60000, max 1800000); partial output is preserved on timeout." },
                     "background": { "type": "boolean", "description": "Start as a managed background process (use manage_process to inspect/stop)." },
                     "wait_ms": { "type": "number", "description": "Startup wait for background commands before returning (100-5000ms)." }
                 },
@@ -566,9 +566,13 @@ pub fn native_tool_definitions(allow_commands: bool) -> Vec<ToolDefinition> {
                 "url": { "type": "string", "description": "Target HTTP/HTTPS URL for navigate." },
                 "selector": { "type": "string", "description": "CSS selector for click, type, or scroll." },
                 "text": { "type": "string", "description": "Text to type for action=\"type\"." },
+                "clear": { "type": "boolean", "description": "For type: replace existing value (default true). For console_logs/network_errors: also drop the returned entries (default false)." },
+                "submit": { "type": "boolean", "description": "For type: submit the enclosing form after typing (default false)." },
                 "expression": { "type": "string", "description": "JavaScript expression to evaluate for action=\"eval\"." },
                 "dx": { "type": "number", "description": "Horizontal scroll delta in pixels for action=\"scroll\"." },
-                "dy": { "type": "number", "description": "Vertical scroll delta in pixels for action=\"scroll\"." }
+                "dy": { "type": "number", "description": "Vertical scroll delta in pixels for action=\"scroll\"." },
+                "limit": { "type": "number", "description": "Maximum entries to return for console_logs or network_errors (1-200, default 50)." },
+                "full_page": { "type": "boolean", "description": "Capture the entire scrollable page instead of the viewport (default false)." }
             },
             "required": ["action"]
         }),
@@ -1428,7 +1432,6 @@ fn exec_read_file(
                     ),
                     is_error: false,
                     ui_summary: Some(format!("{target} (already loaded)")),
-                    made_progress: Some(false),
                     ..Default::default()
                 };
             }
@@ -2147,6 +2150,15 @@ fn exec_manage_file(
                 if is_same_path(&resolved, Path::new(root)) {
                     return err_result("Refusing to delete the workspace root folder itself.");
                 }
+            }
+            // Auto mode reaches this without a prompt, so the destructive-target
+            // guard has to live here — it was only enforced on the UI path.
+            let app_data = std::env::var("APPDATA")
+                .ok()
+                .map(|p| PathBuf::from(p).join("com.aetheio.app"));
+            if let Err(e) = crate::native_fs::assert_safe_delete_target(&resolved, app_data.as_deref())
+            {
+                return err_result(e);
             }
             let res = if resolved.is_dir() {
                 fs::remove_dir_all(&resolved)

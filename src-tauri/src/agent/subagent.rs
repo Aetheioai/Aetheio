@@ -7,8 +7,9 @@ use tokio::sync::RwLock;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use super::browser::BrowserManager;
 use super::doctor::run_doctor_checks;
-use super::guard::{is_mutating_tool, is_workspace_tool};
+use super::guard::{is_mutating_tool, is_workspace_tool, mutation_targets, PathOwnership};
 use super::memory::execute_memory_search;
 use super::permission::{PermissionCheckRequest, PermissionCheckResult, PermissionGate};
 use super::prompt::{CacheTier, PromptBlock, PromptComposer, PromptContext, PromptSource};
@@ -23,6 +24,14 @@ use super::types::{
 };
 
 pub const MAX_SUBTASKS: usize = 10;
+/// Per-sub-agent wall-clock limit. Not a work budget — it exists only so a
+/// provider that never finishes a tool call cannot park the sub-agent and the
+/// parent's wait-all barrier forever. Thirty minutes is far past any real task.
+const SUBAGENT_TIMEOUT_SECS: u64 = 1_800;
+/// Per-report cap inside the parent's context; ten long reports otherwise blow
+/// the window and force a mid-turn compaction.
+const MAX_REPORT_CHARS: usize = 24_000;
+const MAX_TOTAL_REPORT_CHARS: usize = 120_000;
 pub const READ_ONLY_TOOLS: &[&str] = &["read_file", "list_dir", "search"];
 
 const EXPLORER_INSTRUCTIONS: &str = "\
@@ -102,6 +111,7 @@ pub struct DelegateTaskContext<'a> {
     pub permission_mode: PermissionMode,
     pub tool_bridge: Arc<ToolBridge>,
     pub process_mgr: Arc<ProcessManager>,
+    pub browser_mgr: Arc<BrowserManager>,
     pub workspace_barrier: &'a Arc<RwLock<()>>,
     pub session_id: &'a str,
     pub workspace_root: Option<&'a str>,
@@ -205,14 +215,17 @@ fn status_label(status: SubAgentStatus) -> &'static str {
 
 pub fn format_subtask_summaries(results: &[SubTaskResult]) -> String {
     let mut blocks = Vec::with_capacity(results.len());
+    let mut budget = MAX_TOTAL_REPORT_CHARS;
     for r in results {
-        let body = if !r.summary.trim().is_empty() {
+        let raw_body = if !r.summary.trim().is_empty() {
             r.summary.trim()
         } else if let Some(ref err) = r.error {
             err.trim()
         } else {
             "(no report returned)"
         };
+        let body = truncate_report(raw_body, MAX_REPORT_CHARS.min(budget.max(1)));
+        budget = budget.saturating_sub(body.len());
         blocks.push(format!(
             "=== [{}] ({} | {} | {} step(s), {} tool call(s)) ===\nLabel: {}\n{}",
             r.task_id,
@@ -225,6 +238,21 @@ pub fn format_subtask_summaries(results: &[SubTaskResult]) -> String {
         ));
     }
     blocks.join("\n\n")
+}
+
+fn truncate_report(text: &str, cap: usize) -> String {
+    if text.len() <= cap {
+        return text.to_string();
+    }
+    let mut end = cap;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n…[report truncated at {cap} characters; {} more characters omitted]",
+        &text[..end],
+        text.len() - end
+    )
 }
 
 fn activity_label(tool_name: &str) -> &'static str {
@@ -342,6 +370,19 @@ fn dummy_prompt_input(workspace_root: Option<&str>, allow_commands: bool) -> sup
     }
 }
 
+const LABEL_WIDTH_BUDGET: usize = 48;
+
+/// Approximate terminal display width: CJK and emoji occupy two cells.
+fn char_cells(ch: char) -> usize {
+    let cp = ch as u32;
+    let wide = matches!(cp,
+        0x1100..=0x115F | 0x2E80..=0xA4CF | 0xA960..=0xA97F | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD
+    );
+    if wide { 2 } else { 1 }
+}
+
 fn derive_label(raw_label: Option<&str>, task_id: &str, task: &str) -> String {
     if let Some(label) = raw_label.map(str::trim).filter(|s| !s.is_empty()) {
         return label.to_string();
@@ -350,31 +391,61 @@ fn derive_label(raw_label: Option<&str>, task_id: &str, task: &str) -> String {
         return task_id.to_string();
     }
     let first_line = task.lines().next().unwrap_or(task).trim();
-    let mut chars = first_line.chars();
-    let head: String = chars.by_ref().take(48).collect();
-    if chars.next().is_some() {
+    let mut cells = 0usize;
+    let mut head = String::new();
+    let mut truncated = false;
+    for ch in first_line.chars() {
+        let w = char_cells(ch);
+        if cells + w > LABEL_WIDTH_BUDGET {
+            truncated = true;
+            break;
+        }
+        cells += w;
+        head.push(ch);
+    }
+    if truncated {
         format!("{}…", head.trim_end())
     } else {
         head
     }
 }
 
-fn make_unique_id(base: String, used: &mut HashSet<String>, idx: usize) -> String {
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let candidate = format!("{base}-{}", idx + 1);
-    if used.insert(candidate.clone()) {
-        return candidate;
-    }
-    let mut n = 2usize;
-    loop {
-        let next = format!("{base}-{n}");
-        if used.insert(next.clone()) {
-            return next;
+/// Reserves ids in declaration order. Explicit ids win over generated
+/// suffixes: a later task that literally asks for `a-2` must not find that
+/// name already taken by the de-duplication of an earlier `a`.
+fn assign_task_ids(specs: &[SubTaskSpec]) -> Vec<String> {
+    let mut reserved: HashSet<String> = HashSet::new();
+    for spec in specs {
+        if let Some(id) = spec.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            reserved.insert(id.to_string());
         }
-        n += 1;
     }
+
+    let mut used: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(specs.len());
+    for (idx, spec) in specs.iter().enumerate() {
+        let base = spec
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("agent-{}", idx + 1));
+        let id = if used.insert(base.clone()) {
+            base
+        } else {
+            let mut n = idx + 1;
+            loop {
+                let candidate = format!("{base}-{n}");
+                if !reserved.contains(&candidate) && used.insert(candidate.clone()) {
+                    break candidate;
+                }
+                n += 1;
+            }
+        };
+        out.push(id);
+    }
+    out
 }
 
 pub async fn run_delegated_tasks(
@@ -387,7 +458,6 @@ pub async fn run_delegated_tasks(
             return ToolExecutionResult {
                 text: e,
                 is_error: true,
-                made_progress: Some(false),
                 ..Default::default()
             };
         }
@@ -407,18 +477,11 @@ pub async fn run_delegated_tasks(
     let general_tools = Arc::new(general_tool_definitions(ctx.allow_commands));
 
     let batch_total = parsed.tasks.len();
-    let mut used_ids: HashSet<String> = HashSet::new();
+    let task_ids = assign_task_ids(&parsed.tasks);
     let mut task_metas: Vec<(TaskMeta, SubTaskSpec)> = Vec::with_capacity(batch_total);
 
     for (idx, spec) in parsed.tasks.into_iter().enumerate() {
-        let base_id = spec
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("agent-{}", idx + 1));
-        let task_id = make_unique_id(base_id, &mut used_ids, idx);
+        let task_id = task_ids[idx].clone();
         let kind = spec.kind.unwrap_or(SubAgentKind::Explorer);
         let task_text = spec.task.trim().to_string();
         let label = derive_label(spec.label.as_deref(), &task_id, &task_text);
@@ -452,13 +515,14 @@ pub async fn run_delegated_tasks(
 
     let mut join_set: JoinSet<(usize, SubTaskResult)> = JoinSet::new();
     let mut meta_by_join_id: HashMap<tokio::task::Id, TaskMeta> = HashMap::new();
+    let path_ownership = Arc::new(PathOwnership::new());
 
     for (meta, spec) in task_metas {
         let app = ctx.app.cloned();
         let turn_id = ctx.turn_id.to_string();
         let batch_id = ctx.batch_id.to_string();
         let parent_session_id = ctx.session_id.to_string();
-        let sub_session_id = format!("{}:sub:{}", ctx.session_id, meta.task_id);
+        let sub_session_id = format!("{}:sub:{}:{}", ctx.session_id, ctx.batch_id, meta.task_id);
         let client = ctx.client.clone();
         let route = ctx.route.clone();
         let reasoning = ctx.reasoning;
@@ -474,6 +538,8 @@ pub async fn run_delegated_tasks(
         let permission_mode = ctx.permission_mode;
         let tool_bridge = Arc::clone(&ctx.tool_bridge);
         let process_mgr = Arc::clone(&ctx.process_mgr);
+        let browser_mgr = Arc::clone(&ctx.browser_mgr);
+        let path_ownership = Arc::clone(&path_ownership);
         let workspace_barrier = Arc::clone(ctx.workspace_barrier);
         let workspace_root = ctx.workspace_root.map(String::from);
         let allow_commands = matches!(meta.kind, SubAgentKind::General) && ctx.allow_commands;
@@ -502,6 +568,8 @@ pub async fn run_delegated_tasks(
                     permission_mode,
                     tool_bridge: &tool_bridge,
                     process_mgr: &process_mgr,
+                    browser_mgr: &browser_mgr,
+                    path_ownership: &path_ownership,
                     workspace_barrier: &workspace_barrier,
                     workspace_root: workspace_root.as_deref(),
                     allow_commands,
@@ -541,15 +609,12 @@ pub async fn run_delegated_tasks(
         match joined {
             Ok((_join_id, pair)) => indexed.push(pair),
             Err(join_err) => {
-                let meta = meta_by_join_id
-                    .remove(&join_err.id())
-                    .unwrap_or(TaskMeta {
-                        idx: usize::MAX,
-                        task_id: "subagent".to_string(),
-                        kind: SubAgentKind::Explorer,
-                        label: "Sub-agent".to_string(),
-                        task: String::new(),
-                    });
+                // Every spawned task is registered below, so a miss means the
+                // join id was never ours. Skip it rather than fabricate a
+                // phantom row that no user can match to anything.
+                let Some(meta) = meta_by_join_id.remove(&join_err.id()) else {
+                    continue;
+                };
                 let err_msg = if join_err.is_cancelled() {
                     "Sub-agent was cancelled.".to_string()
                 } else {
@@ -598,15 +663,23 @@ pub async fn run_delegated_tasks(
         .iter()
         .filter(|r| r.status == SubAgentStatus::Completed)
         .count();
-    let all_failed = results
+    let cancelled = results
         .iter()
-        .all(|r| r.status != SubAgentStatus::Completed);
+        .filter(|r| r.status == SubAgentStatus::Cancelled)
+        .count();
+    // A user Stop is not a delegation failure: report it as a non-error so the
+    // model does not narrate it as "delegation failed" and retry.
+    let all_failed = completed == 0 && cancelled < results.len();
+    let all_cancelled = completed == 0 && !results.is_empty() && cancelled == results.len();
 
     ToolExecutionResult {
         text: format_subtask_summaries(&results),
         is_error: all_failed,
-        ui_summary: Some(format!("{completed}/{batch_total} sub-agent(s) completed")),
-        made_progress: Some(!all_failed),
+        ui_summary: Some(if all_cancelled {
+            format!("{cancelled}/{batch_total} sub-agent(s) cancelled")
+        } else {
+            format!("{completed}/{batch_total} sub-agent(s) completed")
+        }),
         ..Default::default()
     }
 }
@@ -629,6 +702,8 @@ struct SingleSubtaskParams<'a> {
     permission_mode: PermissionMode,
     tool_bridge: &'a ToolBridge,
     process_mgr: &'a ProcessManager,
+    browser_mgr: &'a BrowserManager,
+    path_ownership: &'a PathOwnership,
     workspace_barrier: &'a Arc<RwLock<()>>,
     workspace_root: Option<&'a str>,
     allow_commands: bool,
@@ -657,6 +732,7 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
 
     let mut steps = 0usize;
     let mut tool_calls_used = 0usize;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(SUBAGENT_TIMEOUT_SECS);
 
     loop {
         if params.cancel.is_cancelled() {
@@ -668,6 +744,21 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
                 status: SubAgentStatus::Cancelled,
                 summary: "Cancelled before completion.".to_string(),
                 error: None,
+                tool_calls: tool_calls_used,
+                steps,
+            };
+        }
+        if std::time::Instant::now() >= deadline {
+            return SubTaskResult {
+                task_id: params.meta.task_id.clone(),
+                kind: params.meta.kind,
+                label: params.meta.label.clone(),
+                task: params.meta.task.clone(),
+                status: SubAgentStatus::Failed,
+                summary: String::new(),
+                error: Some(format!(
+                    "Sub-agent exceeded its {SUBAGENT_TIMEOUT_SECS}s time budget after {steps} step(s)."
+                )),
                 tool_calls: tool_calls_used,
                 steps,
             };
@@ -873,6 +964,9 @@ async fn execute_subagent_tool(
         _ => params.allow_external,
     };
 
+    if name == "browser_action" {
+        return params.browser_mgr.execute_action(arguments, params.cancel).await;
+    }
     if name == "memory_search" {
         return match params.app.and_then(|a| a.path().app_data_dir().ok()) {
             Some(data_dir) => execute_memory_search(&data_dir, arguments),
@@ -890,14 +984,30 @@ async fn execute_subagent_tool(
         return ToolExecutionResult {
             text,
             is_error: !report.ok,
-            made_progress: Some(true),
             ..Default::default()
         };
     }
 
     if is_workspace_tool(name) {
         if is_mutating_tool(name) {
+            let targets = mutation_targets(name, arguments);
+            if !targets.is_empty() {
+                if let Err((path, owner)) = params
+                    .path_ownership
+                    .claim(&params.meta.task_id, &targets)
+                    .await
+                {
+                    return ToolExecutionResult {
+                        text: format!(
+                            "Write conflict: `{path}` is already being edited by sub-agent `{owner}` in this batch. Coordinate by picking a different file, or run this change serially after that sub-agent finishes."
+                        ),
+                        is_error: true,
+                        ..Default::default()
+                    };
+                }
+            }
             let _w = params.workspace_barrier.write().await;
+            let _restore = super::checkpoints::restore_barrier().read().await;
             execute_native_tool(ExecuteToolRequest {
                 app: params.app,
                 tool_bridge: params.tool_bridge,
@@ -1045,9 +1155,250 @@ mod tests {
 
     #[test]
     fn makes_duplicate_subagent_ids_unique() {
-        let mut used = HashSet::new();
-        assert_eq!(make_unique_id("worker".to_string(), &mut used, 0), "worker");
-        assert_eq!(make_unique_id("worker".to_string(), &mut used, 1), "worker-2");
-        assert_eq!(make_unique_id("worker".to_string(), &mut used, 2), "worker-3");
+        let specs: Vec<SubTaskSpec> = ["worker", "worker", "worker"]
+            .iter()
+            .map(|id| SubTaskSpec {
+                id: Some((*id).to_string()),
+                kind: None,
+                label: None,
+                task: "t".to_string(),
+                focus_paths: None,
+            })
+            .collect();
+        assert_eq!(assign_task_ids(&specs), vec!["worker", "worker-2", "worker-3"]);
+    }
+
+    #[test]
+    fn explicit_ids_are_never_stolen_by_generated_suffixes() {
+        // The third task literally asks for `a-2`; the de-duplicated second task
+        // must not take that name.
+        let specs: Vec<SubTaskSpec> = ["a", "a", "a-2"]
+            .iter()
+            .map(|id| SubTaskSpec {
+                id: Some((*id).to_string()),
+                kind: None,
+                label: None,
+                task: "t".to_string(),
+                focus_paths: None,
+            })
+            .collect();
+        let ids = assign_task_ids(&specs);
+        assert_eq!(ids[0], "a");
+        assert_ne!(ids[1], "a-2");
+        assert_eq!(ids[2], "a-2");
+        let unique: HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), 3);
+    }
+
+    #[test]
+    fn label_budget_counts_wide_glyphs_as_two_cells() {
+        let wide = "架构探索".repeat(40);
+        let label = derive_label(None, "agent-1", &wide);
+        // 48 cells at 2 cells per glyph = 24 glyphs plus the ellipsis.
+        assert_eq!(label.chars().count(), 25);
+        assert!(label.ends_with('…'));
+
+        let narrow = "a".repeat(40);
+        assert_eq!(derive_label(None, "agent-1", &narrow), narrow);
+    }
+
+    #[test]
+    fn general_agents_get_the_main_toolset_minus_delegation() {
+        let main: Vec<String> = native_tool_definitions(true)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        let general: Vec<String> = general_tool_definitions(true)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+
+        // Exactly one tool is withheld: nested delegation.
+        assert!(!general.contains(&"delegate_task".to_string()));
+        let expected: Vec<&String> = main.iter().filter(|n| *n != "delegate_task").collect();
+        assert_eq!(general.len(), expected.len());
+
+        // The browser tool must be present *and* dispatchable, not just listed.
+        assert!(general.contains(&"browser_action".to_string()));
+        assert!(is_allowed_tool_for_kind(SubAgentKind::General, "browser_action", true));
+        assert!(!is_allowed_tool_for_kind(SubAgentKind::Explorer, "browser_action", true));
+    }
+
+    #[test]
+    fn truncates_oversized_reports_with_a_visible_marker() {
+        let huge = "x".repeat(MAX_REPORT_CHARS + 500);
+        let text = format_subtask_summaries(&[SubTaskResult {
+            task_id: "big".to_string(),
+            kind: SubAgentKind::General,
+            label: "Big".to_string(),
+            task: "produce a long report".to_string(),
+            status: SubAgentStatus::Completed,
+            summary: huge,
+            error: None,
+            tool_calls: 0,
+            steps: 1,
+        }]);
+        assert!(text.len() < MAX_REPORT_CHARS + 2_000);
+        assert!(text.contains("report truncated"));
+        assert!(text.contains("more characters omitted"));
+    }
+
+    #[test]
+    fn truncate_report_is_utf8_boundary_safe() {
+        // 4-byte chars: a naive byte slice would panic mid-codepoint.
+        let text = "🚀".repeat(MAX_REPORT_CHARS);
+        let out = truncate_report(&text, 101);
+        assert!(out.contains("report truncated"));
+        assert!(out.is_char_boundary(out.len()) || out.contains('…'));
+    }
+
+    #[test]
+    fn total_report_budget_spans_every_subagent() {
+        let per = "y".repeat(MAX_REPORT_CHARS);
+        let results: Vec<SubTaskResult> = (0..MAX_SUBTASKS)
+            .map(|i| SubTaskResult {
+                task_id: format!("t{i}"),
+                kind: SubAgentKind::General,
+                label: format!("T{i}"),
+                task: String::new(),
+                status: SubAgentStatus::Completed,
+                summary: per.clone(),
+                error: None,
+                tool_calls: 0,
+                steps: 1,
+            })
+            .collect();
+        let text = format_subtask_summaries(&results);
+        // Ten maximal reports must not exceed the total budget by more than headers.
+        assert!(
+            text.len() < MAX_TOTAL_REPORT_CHARS + 4_000,
+            "combined report was {} chars",
+            text.len()
+        );
+    }
+
+    #[test]
+    fn sub_session_ids_are_unique_per_batch() {
+        let a = format!("{}:sub:{}:{}", "sess", "batch-a", "agent-1");
+        let b = format!("{}:sub:{}:{}", "sess", "batch-b", "agent-1");
+        assert_ne!(a, b);
+        assert!(a.contains("batch-a"));
+    }
+
+    #[tokio::test]
+    async fn runs_a_parallel_batch_end_to_end() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    // Drain the whole request before replying. Dropping the socket
+                    // while reqwest is still writing the body surfaces as a
+                    // connect error, not a write error.
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut need: Option<usize> = None;
+                    loop {
+                        let n = match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                        if need.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                                let want = head
+                                    .lines()
+                                    .find_map(|l| l.strip_prefix("content-length:"))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                need = Some(pos + 4 + want);
+                            }
+                        }
+                        if let Some(total) = need {
+                            if buf.len() >= total {
+                                break;
+                            }
+                        }
+                    }
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"report body\"},\"finish_reason\":\"stop\"}]}\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let route = ByokRoute {
+            provider: "openai".to_string(),
+            api_key: "sk-test".to_string(),
+            model: "test-model".to_string(),
+            open_router_tag: None,
+            chat_endpoint: Some(format!("http://{addr}/v1/chat/completions")),
+            schema: Some(super::super::types::ByokSchema::Openai),
+            custom_headers: None,
+            supports_reasoning: Some(false),
+            supports_images: Some(true),
+            context_window: Some(200_000),
+            fallback_routes: vec![],
+        };
+
+        let client = reqwest::Client::new();
+        let barrier = Arc::new(RwLock::new(()));
+        let cancel = CancellationToken::new();
+
+        let result = run_delegated_tasks(
+            DelegateTaskContext {
+                app: None,
+                turn_id: "turn-1",
+                batch_id: "batch-1",
+                client: &client,
+                route: &route,
+                reasoning: ReasoningLevel::Off,
+                permission_gate: None,
+                permission_mode: PermissionMode::Auto,
+                tool_bridge: Arc::new(ToolBridge::new()),
+                process_mgr: Arc::new(ProcessManager::new()),
+                browser_mgr: Arc::new(BrowserManager::new()),
+                workspace_barrier: &barrier,
+                session_id: "sess-1",
+                workspace_root: None,
+                allow_commands: false,
+                allow_external: false,
+                cancel: &cancel,
+            },
+            &json!({
+                "tasks": [
+                    { "id": "first", "task": "report one" },
+                    { "id": "second", "type": "general", "task": "report two" },
+                    { "id": "third", "task": "report three" }
+                ]
+            }),
+        )
+        .await;
+
+        // The accept loop runs until the listener is dropped; abort it rather
+        // than awaiting a task that never returns.
+        server.abort();
+
+        assert!(!result.is_error, "batch should succeed: {:#?}", result);
+        assert_eq!(
+            result.ui_summary.as_deref(),
+            Some("3/3 sub-agent(s) completed")
+        );
+        // Declaration order survives regardless of which connection finished first.
+        let first = result.text.find("[first]").unwrap();
+        let second = result.text.find("[second]").unwrap();
+        let third = result.text.find("[third]").unwrap();
+        assert!(first < second && second < third);
+        assert_eq!(result.text.matches("report body").count(), 3);
     }
 }

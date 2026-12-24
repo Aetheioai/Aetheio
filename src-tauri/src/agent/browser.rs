@@ -16,8 +16,12 @@ use uuid::Uuid;
 use super::types::ToolExecutionResult;
 
 const MAX_LOG_ENTRIES: usize = 200;
+const MAX_TRACKED_REQUESTS: usize = 500;
 const CDP_COMMAND_TIMEOUT_SECS: u64 = 20;
 const BROWSER_START_TIMEOUT_SECS: u64 = 15;
+const WS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
+const PAGE_LOAD_TIMEOUT_MS: u64 = 8_000;
+const MAX_SCREENSHOT_BASE64_CHARS: usize = 6 * 1024 * 1024;
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +77,7 @@ pub struct NetworkErrorEntry {
 struct LogBuffers {
     console: VecDeque<ConsoleEntry>,
     network_errors: VecDeque<NetworkErrorEntry>,
+    request_urls: VecDeque<(String, String)>,
 }
 
 impl LogBuffers {
@@ -90,9 +95,44 @@ impl LogBuffers {
         self.network_errors.push_back(entry);
     }
 
+    fn track_request(&mut self, request_id: &str, url: &str) {
+        if self.request_urls.len() >= MAX_TRACKED_REQUESTS {
+            self.request_urls.pop_front();
+        }
+        self.request_urls.push_back((request_id.to_string(), url.to_string()));
+    }
+
+    fn take_request_url(&mut self, request_id: &str) -> Option<String> {
+        let pos = self.request_urls.iter().position(|(id, _)| id == request_id)?;
+        self.request_urls.remove(pos).map(|(_, url)| url)
+    }
+
     fn clear(&mut self) {
         self.console.clear();
         self.network_errors.clear();
+        self.request_urls.clear();
+    }
+
+    /// Clears only the entries actually returned, keeping unread ones.
+    fn take_console(&mut self, limit: usize) -> Vec<String> {
+        let split = self.console.len().saturating_sub(limit);
+        let taken = self.console.split_off(split);
+        taken
+            .into_iter()
+            .map(|e| format!("[{}] {}", e.level, e.text))
+            .collect()
+    }
+
+    fn take_network_errors(&mut self, limit: usize) -> Vec<String> {
+        let split = self.network_errors.len().saturating_sub(limit);
+        let taken = self.network_errors.split_off(split);
+        taken
+            .into_iter()
+            .map(|e| match e.status {
+                Some(code) => format!("[HTTP {code}] {} — {}", e.url, e.reason),
+                None => format!("[FAILED] {} — {}", e.url, e.reason),
+            })
+            .collect()
     }
 }
 
@@ -105,6 +145,18 @@ struct BrowserSession {
 
 impl Drop for BrowserSession {
     fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.user_data_dir);
+    }
+}
+
+impl BrowserSession {
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn shutdown(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.user_data_dir);
@@ -140,11 +192,16 @@ impl BrowserManager {
     pub async fn close(&self) {
         let session = self.session.lock().await.take();
         if let Some(mut s) = session {
-            let _ = s.child.kill();
-            let _ = s.child.wait();
-            let _ = std::fs::remove_dir_all(&s.user_data_dir);
+            s.shutdown();
         }
         self.logs.lock().await.clear();
+    }
+
+    /// Log reads must not queue behind a 20s CDP command holding the session lock.
+    async fn lock_logs(&self) -> Option<tokio::sync::MutexGuard<'_, LogBuffers>> {
+        tokio::time::timeout(Duration::from_secs(2), self.logs.lock())
+            .await
+            .ok()
     }
 
     pub async fn execute_action(
@@ -167,17 +224,10 @@ impl BrowserManager {
                 ok_result("Closed headless browser session.".to_string())
             }
             BrowserAction::ConsoleLogs { limit, clear } => {
-                let mut logs = self.logs.lock().await;
-                let items: Vec<String> = logs
-                    .console
-                    .iter()
-                    .rev()
-                    .take(limit)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .map(|e| format!("[{}] {}", e.level, e.text))
-                    .collect();
+                let Some(mut logs) = self.lock_logs().await else {
+                    return err_result("Browser logs are busy with an in-flight action; retry in a moment.".to_string());
+                };
+                let items = logs.take_console(limit);
                 if clear {
                     logs.console.clear();
                 }
@@ -188,20 +238,10 @@ impl BrowserManager {
                 }
             }
             BrowserAction::NetworkErrors { limit, clear } => {
-                let mut logs = self.logs.lock().await;
-                let items: Vec<String> = logs
-                    .network_errors
-                    .iter()
-                    .rev()
-                    .take(limit)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .map(|e| match e.status {
-                        Some(code) => format!("[HTTP {code}] {} — {}", e.url, e.reason),
-                        None => format!("[FAILED] {} — {}", e.url, e.reason),
-                    })
-                    .collect();
+                let Some(mut logs) = self.lock_logs().await else {
+                    return err_result("Browser logs are busy with an in-flight action; retry in a moment.".to_string());
+                };
+                let items = logs.take_network_errors(limit);
                 if clear {
                     logs.network_errors.clear();
                 }
@@ -213,10 +253,17 @@ impl BrowserManager {
             }
             other => {
                 let mut guard = self.session.lock().await;
+                if guard.as_mut().is_some_and(|s| !s.is_alive()) {
+                    if let Some(mut dead) = guard.take() {
+                        dead.shutdown();
+                    }
+                    self.logs.lock().await.clear();
+                }
                 if guard.is_none() {
                     match launch_browser_session(&self.http, cancel).await {
                         Ok(mut session) => {
                             let mut logs = self.logs.lock().await;
+                            logs.clear();
                             let _ = send_cdp(&mut session, &mut logs, "Page.enable", json!({}), cancel).await;
                             let _ = send_cdp(&mut session, &mut logs, "Runtime.enable", json!({}), cancel).await;
                             let _ = send_cdp(&mut session, &mut logs, "Network.enable", json!({}), cancel).await;
@@ -241,14 +288,15 @@ impl BrowserManager {
     ) -> ToolExecutionResult {
         match action {
             BrowserAction::Navigate { url } => {
+                logs.clear();
                 let res = send_cdp(session, logs, "Page.navigate", json!({ "url": url }), cancel).await;
                 match res {
                     Ok(val) => {
                         if let Some(err_text) = val.get("errorText").and_then(|v| v.as_str()) {
                             return err_result(format!("Navigation failed: {err_text}"));
                         }
-                        // Give the page a brief moment to emit console/network events.
-                        drain_cdp_events(&mut session.ws, logs, Duration::from_millis(250)).await;
+                        wait_for_page_ready(session, logs, cancel).await;
+                        drain_cdp_events(&mut session.ws, logs, Duration::from_millis(150)).await;
                         ok_result(format!("Navigated to {url}."))
                     }
                     Err(e) => err_result(e),
@@ -257,7 +305,7 @@ impl BrowserManager {
             BrowserAction::Click { selector } => {
                 let sel_json = serde_json::to_string(&selector).unwrap_or_else(|_| "\"\"".to_string());
                 let expr = format!(
-                    "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ found: false }}; el.scrollIntoView({{ block: 'center' }}); el.click(); return {{ found: true, tag: el.tagName.toLowerCase(), text: (el.innerText || el.textContent || '').trim().slice(0, 120) }}; }})()"
+                    "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ found: false }}; el.scrollIntoView({{ block: 'center' }}); const opts = {{ bubbles: true, cancelable: true, view: window }}; for (const t of ['pointerdown','mousedown','pointerup','mouseup']) {{ el.dispatchEvent(new PointerEvent(t, opts)); }} el.click(); return {{ found: true, tag: el.tagName.toLowerCase(), text: (el.innerText || el.textContent || '').trim().slice(0, 120) }}; }})()"
                 );
                 match eval_js(session, logs, &expr, cancel).await {
                     Ok(val) => {
@@ -288,7 +336,7 @@ impl BrowserManager {
                 let clear_js = if clear { "true" } else { "false" };
                 let submit_js = if submit { "true" } else { "false" };
                 let expr = format!(
-                    "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ found: false }}; el.focus(); const next = ({clear_js}) ? {text_json} : ((el.value || '') + {text_json}); if ('value' in el) {{ el.value = next; }} else {{ el.textContent = next; }} el.dispatchEvent(new Event('input', {{ bubbles: true }})); el.dispatchEvent(new Event('change', {{ bubbles: true }})); if ({submit_js} && el.form) {{ el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); }} return {{ found: true, len: next.length }}; }})()"
+                    "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ found: false }}; el.focus(); const next = ({clear_js}) ? {text_json} : ((el.value || '') + {text_json}); if ('value' in el) {{ const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) {{ setter.call(el, next); }} else {{ el.value = next; }} if (el._valueTracker) {{ el._valueTracker.setValue(''); }} }} else {{ el.textContent = next; }} el.dispatchEvent(new Event('input', {{ bubbles: true }})); el.dispatchEvent(new Event('change', {{ bubbles: true }})); if ({submit_js} && el.form) {{ el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); }} return {{ found: true, len: next.length }}; }})()"
                 );
                 match eval_js(session, logs, &expr, cancel).await {
                     Ok(val) => {
@@ -306,11 +354,11 @@ impl BrowserManager {
                 let expr = if let Some(sel) = selector {
                     let sel_json = serde_json::to_string(&sel).unwrap_or_else(|_| "\"\"".to_string());
                     format!(
-                        "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ found: false }}; el.scrollIntoView({{ block: 'center', behavior: 'instant' }}); return {{ found: true, x: window.scrollX, y: window.scrollY }}; }})()"
+                        "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ found: false }}; el.scrollIntoView({{ block: 'center', behavior: 'instant' }}); const doc = document.scrollingElement || document.documentElement; const scroller = el.scrollHeight > el.clientHeight ? el : doc; return {{ found: true, x: scroller.scrollLeft, y: scroller.scrollTop }}; }})()"
                     )
                 } else {
                     format!(
-                        "(() => {{ window.scrollBy({dx}, {dy}); return {{ found: true, x: window.scrollX, y: window.scrollY }}; }})()"
+                        "(() => {{ window.scrollBy({dx}, {dy}); const doc = document.scrollingElement || document.documentElement; return {{ found: true, x: doc.scrollLeft, y: doc.scrollTop }}; }})()"
                     )
                 };
                 match eval_js(session, logs, &expr, cancel).await {
@@ -337,21 +385,41 @@ impl BrowserManager {
                 Err(e) => err_result(e),
             },
             BrowserAction::Screenshot { full_page } => {
-                let params = json!({
-                    "format": "png",
-                    "captureBeyondViewport": full_page,
-                });
+                let mut params = json!({ "format": "png" });
+                if full_page {
+                    if let Ok(metrics) = send_cdp(session, logs, "Page.getLayoutMetrics", json!({}), cancel).await {
+                        let size = metrics
+                            .get("cssContentSize")
+                            .or_else(|| metrics.get("contentSize"))
+                            .cloned();
+                        if let Some(size) = size {
+                            params["clip"] = json!({
+                                "x": 0,
+                                "y": 0,
+                                "width": size.get("width").cloned().unwrap_or(json!(0)),
+                                "height": size.get("height").cloned().unwrap_or(json!(0)),
+                                "scale": 1,
+                            });
+                            params["captureBeyondViewport"] = json!(true);
+                        }
+                    }
+                }
                 match send_cdp(session, logs, "Page.captureScreenshot", params, cancel).await {
                     Ok(val) => {
                         let Some(data) = val.get("data").and_then(|v| v.as_str()) else {
                             return err_result("Screenshot response missing image data.".to_string());
                         };
+                        if data.len() > MAX_SCREENSHOT_BASE64_CHARS {
+                            return err_result(format!(
+                                "Screenshot is too large to attach ({:.1} MB). Retry without `full_page`, or scroll and capture a section.",
+                                data.len() as f64 / (1024.0 * 1024.0)
+                            ));
+                        }
                         ToolExecutionResult {
                             text: "Captured browser screenshot (PNG).".to_string(),
                             images: vec![(data.to_string(), "image/png".to_string())],
                             is_error: false,
                             ui_summary: Some("Browser screenshot".to_string()),
-                            made_progress: Some(true),
                             ..Default::default()
                         }
                     }
@@ -638,7 +706,7 @@ async fn find_page_ws_url(http: &reqwest::Client, port: u16) -> Result<String, S
         }
     }
 
-    let new_url = format!("http://127.0.0.1:{port}/json/new?about:blank");
+    let new_url = format!("http://127.0.0.1:{port}/json/new?about%3Ablank");
     let created: Value = http
         .put(&new_url)
         .send()
@@ -760,6 +828,30 @@ async fn drain_cdp_events(ws: &mut CdpWebSocket, logs: &mut LogBuffers, window: 
     }
 }
 
+async fn wait_for_page_ready(
+    session: &mut BrowserSession,
+    logs: &mut LogBuffers,
+    cancel: &CancellationToken,
+) {
+    let deadline = Instant::now() + Duration::from_millis(PAGE_LOAD_TIMEOUT_MS);
+    while Instant::now() < deadline {
+        let probe = eval_js(
+            session,
+            logs,
+            "document.readyState === 'complete' || document.readyState === 'interactive'",
+            cancel,
+        )
+        .await;
+        if matches!(probe, Ok(Value::Bool(true))) {
+            return;
+        }
+        if cancel.is_cancelled() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 fn record_cdp_event(msg: &Value, logs: &mut LogBuffers) {
     let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let Some(params) = msg.get("params") else {
@@ -831,18 +923,36 @@ fn record_cdp_event(msg: &Value, logs: &mut LogBuffers) {
                 }
             }
         }
+        "Network.requestWillBeSent" => {
+            if let (Some(id), Some(url)) = (
+                params.get("requestId").and_then(|v| v.as_str()),
+                params
+                    .get("request")
+                    .and_then(|r| r.get("url"))
+                    .and_then(|v| v.as_str()),
+            ) {
+                logs.track_request(id, url);
+            }
+        }
         "Network.loadingFailed" => {
             let reason = params
                 .get("errorText")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Network request failed")
                 .to_string();
-            let req_type = params
-                .get("type")
+            let url = params
+                .get("requestId")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Resource");
+                .and_then(|id| logs.take_request_url(id))
+                .unwrap_or_else(|| {
+                    params
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Resource")
+                        .to_string()
+                });
             logs.push_network_error(NetworkErrorEntry {
-                url: req_type.to_string(),
+                url,
                 status: None,
                 reason,
             });
@@ -886,21 +996,29 @@ impl CdpWebSocket {
 
         let mut reader = BufReader::new(stream);
         let mut status_line = String::new();
-        reader
-            .read_line(&mut status_line)
-            .await
-            .map_err(|e| format!("WebSocket handshake read failed: {e}"))?;
+        tokio::time::timeout(
+            Duration::from_secs(WS_HANDSHAKE_TIMEOUT_SECS),
+            reader.read_line(&mut status_line),
+        )
+        .await
+        .map_err(|_| "Timed out waiting for WebSocket handshake.".to_string())?
+        .map_err(|e| format!("WebSocket handshake read failed: {e}"))?;
         if !status_line.contains("101") {
             return Err(format!("WebSocket upgrade rejected: {}", status_line.trim()));
         }
 
         let expected_accept = compute_ws_accept(&ws_key);
         let mut got_accept = false;
+        let deadline = Instant::now() + Duration::from_secs(WS_HANDSHAKE_TIMEOUT_SECS);
         loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("Timed out reading WebSocket handshake headers.".to_string());
+            }
             let mut line = String::new();
-            reader
-                .read_line(&mut line)
+            tokio::time::timeout(remaining, reader.read_line(&mut line))
                 .await
+                .map_err(|_| "Timed out reading WebSocket handshake headers.".to_string())?
                 .map_err(|e| format!("WebSocket header read failed: {e}"))?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -1106,7 +1224,6 @@ fn ok_result(text: String) -> ToolExecutionResult {
     ToolExecutionResult {
         text,
         is_error: false,
-        made_progress: Some(true),
         ..Default::default()
     }
 }
@@ -1115,7 +1232,6 @@ fn err_result(text: String) -> ToolExecutionResult {
     ToolExecutionResult {
         text,
         is_error: true,
-        made_progress: Some(false),
         ..Default::default()
     }
 }
@@ -1223,5 +1339,54 @@ mod tests {
         assert_eq!(logs.console.front().unwrap().text, "entry-25");
         assert_eq!(logs.network_errors.len(), MAX_LOG_ENTRIES);
         assert_eq!(logs.network_errors.front().unwrap().url, "http://localhost/25");
+    }
+
+    #[test]
+    fn take_console_keeps_unreturned_entries() {
+        let mut logs = LogBuffers::default();
+        for i in 0..5 {
+            logs.push_console(ConsoleEntry {
+                level: "log".to_string(),
+                text: format!("entry-{i}"),
+            });
+        }
+        let taken = logs.take_console(2);
+        assert_eq!(taken, vec!["[log] entry-3", "[log] entry-4"]);
+        assert_eq!(logs.console.len(), 3);
+        assert_eq!(logs.console.front().unwrap().text, "entry-0");
+    }
+
+    #[test]
+    fn take_network_errors_reports_the_failed_request_url() {
+        let mut logs = LogBuffers::default();
+        logs.track_request("req-1", "http://localhost:3000/app.js");
+        assert_eq!(
+            logs.take_request_url("req-1").as_deref(),
+            Some("http://localhost:3000/app.js")
+        );
+        assert_eq!(logs.take_request_url("req-1"), None);
+
+        logs.track_request("req-2", "http://localhost:3000/missing.css");
+        let url = logs.take_request_url("req-2").unwrap();
+        logs.push_network_error(NetworkErrorEntry {
+            url,
+            status: None,
+            reason: "net::ERR_CONNECTION_REFUSED".to_string(),
+        });
+        let taken = logs.take_network_errors(10);
+        assert_eq!(
+            taken,
+            vec!["[FAILED] http://localhost:3000/missing.css — net::ERR_CONNECTION_REFUSED"]
+        );
+    }
+
+    #[test]
+    fn tracked_request_urls_are_bounded() {
+        let mut logs = LogBuffers::default();
+        for i in 0..(MAX_TRACKED_REQUESTS + 20) {
+            logs.track_request(&format!("req-{i}"), "http://localhost/x");
+        }
+        assert_eq!(logs.request_urls.len(), MAX_TRACKED_REQUESTS);
+        assert_eq!(logs.request_urls.front().unwrap().0, "req-20");
     }
 }

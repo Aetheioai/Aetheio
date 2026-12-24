@@ -392,9 +392,27 @@ pub fn is_forbidden_appdata_path(target: &str, workspace_root: Option<&str>) -> 
     if raw.is_empty() {
         return false;
     }
-    let norm = normalize_absolute_path(raw)
+    // A relative path never matches the app-data prefix directly, so resolve it
+    // against the workspace root first: `..\..\com.aetheio.app\agent_sessions`
+    // is the same escape as the absolute spelling.
+    let owned;
+    let resolved: &str = if normalize_absolute_path(raw).is_none() && !raw.starts_with('~') {
+        match workspace_root {
+            Some(root) => {
+                owned = Path::new(root)
+                    .join(raw)
+                    .to_string_lossy()
+                    .into_owned();
+                &owned
+            }
+            None => raw,
+        }
+    } else {
+        raw
+    };
+    let norm = normalize_absolute_path(resolved)
         .map(|n| n.key)
-        .unwrap_or_else(|| raw.replace('\\', "/"))
+        .unwrap_or_else(|| resolved.replace('\\', "/"))
         .trim_end_matches('/')
         .to_lowercase();
     let norm_slashes = norm.replace('\\', "/");
@@ -609,6 +627,16 @@ pub fn evaluate_tool_permission(
                 summary: "Open external URL in browser".to_string(),
                 detail: Some(url),
                 is_external: true,
+            };
+        }
+        if action == "eval" && mode == PermissionMode::RequestReview {
+            let expression = first_string(args, &["expression"]);
+            return PermissionEvaluation {
+                requires_approval: true,
+                scope_key: "browser:eval".to_string(),
+                summary: "Run JavaScript in the browser page".to_string(),
+                detail: Some(expression),
+                is_external: false,
             };
         }
         return PermissionEvaluation {
@@ -1001,6 +1029,12 @@ impl PermissionGate {
         mode: PermissionMode,
     ) {
         let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return;
+        }
+        // Scopes approved under a looser mode must not survive a switch back to a
+        // stricter one; otherwise "Allow session" outlives the mode that granted it.
+        self.session_scopes.lock().await.remove(session_id);
         let mut to_approve = Vec::new();
         {
             let mut modes = self.session_modes.lock().await;
@@ -1181,7 +1215,7 @@ impl PermissionGate {
             },
             WaitOutcome::TimedOut => PermissionCheckResult::Denied {
                 reason: format!(
-                    "Timed out waiting for permission to {}.",
+                    "No approval arrived within 120 seconds to {}. This was a timeout, not a refusal — ask the user before retrying.",
                     live_eval.summary.to_lowercase()
                 ),
             },
@@ -1620,6 +1654,36 @@ mod tests {
     }
 
     #[test]
+    fn browser_eval_requires_review_but_not_in_auto_or_turbo() {
+        let args = json!({ "action": "eval", "expression": "fetch('https://example.com')" });
+
+        let review = evaluate_tool_permission(
+            PermissionMode::RequestReview,
+            "browser_action",
+            &args,
+            Some("C:\\repo"),
+        );
+        assert!(review.requires_approval);
+        assert_eq!(review.scope_key, "browser:eval");
+        assert_eq!(review.summary, "Run JavaScript in the browser page");
+
+        for mode in [PermissionMode::Auto, PermissionMode::Turbo] {
+            let ev = evaluate_tool_permission(mode, "browser_action", &args, Some("C:\\repo"));
+            assert!(!ev.requires_approval, "eval should not prompt in {mode:?}");
+        }
+
+        // Read-only log actions stay prompt-free even in request_review mode.
+        let logs = evaluate_tool_permission(
+            PermissionMode::RequestReview,
+            "browser_action",
+            &json!({ "action": "console_logs" }),
+            Some("C:\\repo"),
+        );
+        assert!(!logs.requires_approval);
+        assert_eq!(logs.scope_key, "browser:readonly");
+    }
+
+    #[test]
     fn delegate_task_and_memory_search_are_allowed_without_prompting() {
         for tool in ["delegate_task", "memory_search"] {
             for mode in [PermissionMode::RequestReview, PermissionMode::Auto, PermissionMode::Turbo] {
@@ -1627,6 +1691,52 @@ mod tests {
                 assert!(!ev.requires_approval, "{tool} should not prompt in {mode:?}");
             }
         }
+    }
+
+    #[test]
+    fn relative_escape_to_app_data_is_denied() {
+        let root = Some(r"C:\Users\dev\AppData\Roaming\com.aetheio.app\workspaces\sess-active");
+        assert!(is_forbidden_appdata_path(
+            r"..\sess-sibling\secret.txt",
+            root
+        ));
+        assert!(is_forbidden_appdata_path(
+            r"..\..\agent_sessions\s1.json",
+            root
+        ));
+        assert!(!is_forbidden_appdata_path("src/main.rs", root));
+    }
+
+    #[tokio::test]
+    async fn set_session_mode_clears_previously_granted_scopes() {
+        let gate = PermissionGate::new();
+        let cmd = json!({ "command": "npm run build" });
+        let cancel = CancellationToken::new();
+
+        // Approve the scope under request_review.
+        gate.session_scopes
+            .lock()
+            .await
+            .entry("sess-m".to_string())
+            .or_default()
+            .insert("run_command:mutating".to_string());
+
+        // Switching mode drops it.
+        gate.set_session_mode(None, "sess-m", PermissionMode::RequestReview)
+            .await;
+
+        let res = gate
+            .check(PermissionCheckRequest {
+                app: None,
+                session_id: "sess-m",
+                mode: PermissionMode::RequestReview,
+                tool_name: "run_command",
+                args: &cmd,
+                workspace_root: Some(r"C:\repo"),
+                cancel: &cancel,
+            })
+            .await;
+        assert!(matches!(res, PermissionCheckResult::Denied { .. }));
     }
 
     #[tokio::test]

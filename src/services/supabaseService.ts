@@ -1,5 +1,4 @@
 import {
-  ChatSession,
   ChatMessage,
   UserProfile,
 } from '../types';
@@ -8,15 +7,11 @@ import { isQuotaError } from '../utils/quotaErrors';
 import { bugReportMethods } from './supabase/bugReports';
 import { feedbackMethods } from './supabase/feedback';
 import {
-  LEGACY_GUEST_UID,
   MESSAGE_CACHE_TTL_MS,
   MESSAGE_MEMORY_CACHE_MAX_SESSIONS,
-  SESSION_CACHE_KEY_PREFIX,
   localMessagesStore,
-  localSessionsStore,
   messageMemoryCache,
   profileCache,
-  sessionMemoryCache,
 } from './supabase/state';
 
 export { CHAT_EXPIRY_MS, localMessagesStore, localSessionsStore } from './supabase/state';
@@ -391,81 +386,6 @@ export const dbService = {
       await this.saveLocalMessages(sessionId, remaining);
     });
   },
-
-  // Re-key legacy 'guest-local' sessions on first real sign-in. Messages are
-  // keyed by sessionId so only the session list moves.
-  async migrateGuestChatsToUser(realUid: string): Promise<number> {
-    if (!realUid || realUid === LEGACY_GUEST_UID) return -1;
-    const flagKey = `aetheio_guest_migrated_${realUid}`;
-    try {
-      if (typeof localStorage !== 'undefined' && localStorage.getItem(flagKey) === '1') return -1;
-
-      // Read the guest session list straight from the store (bypassing the
-      // memory cache so a stale empty list can't hide real data).
-      let guestSessions: ChatSession[] | null = null;
-      try {
-        const stored = await localSessionsStore.getItem<ChatSession[]>(LEGACY_GUEST_UID);
-        if (Array.isArray(stored) && stored.length > 0) guestSessions = stored;
-      } catch {}
-      if (!guestSessions && typeof localStorage !== 'undefined') {
-        try {
-          const raw = localStorage.getItem(`${SESSION_CACHE_KEY_PREFIX}${LEGACY_GUEST_UID}`);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            const list: unknown = Array.isArray(parsed) ? parsed : parsed?.sessions;
-            if (Array.isArray(list) && list.length > 0) guestSessions = list as ChatSession[];
-          }
-        } catch {}
-      }
-
-      let migrated = 0;
-      if (guestSessions && guestSessions.length > 0) {
-        const current = await this.getLocalSessions(realUid);
-        const existingIds = new Set(current.map((s) => s.id));
-        const adoptable = guestSessions
-          .filter((s) => s && typeof s.id === 'string' && !existingIds.has(s.id))
-          .map((s) => ({ ...s, userId: realUid }));
-        migrated = adoptable.length;
-        if (migrated > 0) {
-          const merged = [...adoptable, ...current].sort(
-            (a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime()
-          );
-          await localSessionsStore.setItem(realUid, merged);
-          sessionMemoryCache.set(realUid, merged);
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem(`${SESSION_CACHE_KEY_PREFIX}${realUid}`, JSON.stringify(merged));
-            }
-          } catch {}
-        }
-      }
-
-      // Drop the guest session list from every cache tier.
-      try { await localSessionsStore.removeItem(LEGACY_GUEST_UID); } catch {}
-      sessionMemoryCache.delete(LEGACY_GUEST_UID);
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem(`${SESSION_CACHE_KEY_PREFIX}${LEGACY_GUEST_UID}`);
-        }
-      } catch {}
-
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem('aetheio_guest_mode');
-          localStorage.removeItem('aetheio_guest_profile');
-        }
-      } catch {}
-
-      try {
-        if (typeof localStorage !== 'undefined') localStorage.setItem(flagKey, '1');
-      } catch {}
-      return migrated;
-    } catch (err) {
-      console.warn('[Storage] Guest chat migration notice:', err);
-      return -1;
-    }
-  },
-
 
   ...bugReportMethods,
 

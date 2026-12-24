@@ -69,7 +69,6 @@ describe('readProjectFileTool', () => {
       { turn, env: { pinnedSkillIds: [], projectId: 'project-1' } }
     );
     expect(result.output).toContain('already loaded in this chat');
-    expect(result.madeProgress).toBe(false);
     expect(getProjectFile).not.toHaveBeenCalled();
   });
 

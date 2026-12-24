@@ -120,3 +120,47 @@ describe('repairing a loaded timeline', () => {
     expect(isStalledCheckpoint(ai({ isLoading: true, streamCheckpointAt: 1 }), 60_000)).toBe(true);
   });
 });
+
+describe('orphaned sub-agent rows on a finished turn', () => {
+  const run = (over: Record<string, unknown> = {}) => ({
+    batchId: 'b1',
+    id: 'agent-1',
+    kind: 'explorer' as const,
+    label: 'Explorer',
+    task: 'look around',
+    status: 'running' as const,
+    steps: 2,
+    toolCalls: 1,
+    batchTotal: 1,
+    startedAt: 900,
+    ...over,
+  });
+
+  it('settles a running row left behind by a closed turn', () => {
+    const now = 50_000;
+    const timeline = [ai({ text: 'Done.', isLoading: false, subAgents: [run()] })];
+    const { messages, repaired } = repairInterruptedMessages(timeline, { isGenerating: false, now });
+
+    expect(repaired).toHaveLength(1);
+    const agent = messages[0].subAgents![0];
+    expect(agent.status).toBe('cancelled');
+    expect(agent.activity).toBeUndefined();
+    expect(agent.error).toBe('Turn ended before this sub-agent finished.');
+    expect(agent.endedAt).toBe(now);
+  });
+
+  it('leaves running rows alone while the turn is still live', () => {
+    const timeline = [ai({ isLoading: true, streamCheckpointAt: Date.now(), subAgents: [run()] })];
+    const { repaired } = repairInterruptedMessages(timeline, { isGenerating: true });
+    expect(repaired).toHaveLength(0);
+  });
+
+  it('does not touch rows that already settled', () => {
+    const timeline = [
+      ai({ text: 'Done.', isLoading: false, subAgents: [run({ status: 'completed', endedAt: 1_200 })] }),
+    ];
+    const { messages, repaired } = repairInterruptedMessages(timeline, { isGenerating: false });
+    expect(repaired).toHaveLength(0);
+    expect(messages).toBe(timeline);
+  });
+});

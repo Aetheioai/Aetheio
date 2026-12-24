@@ -3,7 +3,7 @@ import { syncTauriPermissionMode } from '../services/chat-engine/tauriAgent';
 import { useChatStore } from './useChatStore';
 import { useWorkspaceStore } from './useWorkspaceStore';
 
-export type PermissionMode = 'request_review' | 'default' | 'auto' | 'turbo';
+export type PermissionMode = 'request_review' | 'auto' | 'turbo';
 export type PermissionDecision = 'allow_once' | 'allow_session' | 'deny';
 
 export interface PermissionModeMeta {
@@ -17,11 +17,6 @@ export const PERMISSION_MODES: readonly PermissionModeMeta[] = [
     id: 'request_review',
     label: 'Request Review',
     description: 'Every command requires approval.',
-  },
-  {
-    id: 'default',
-    label: 'Default',
-    description: 'Ask before sensitive operations.',
   },
   {
     id: 'auto',
@@ -49,20 +44,19 @@ const DEFAULT_MODE_KEY = 'aetheio_permission_default_mode';
 const PENDING_SESSION_KEY = '__pending__';
 
 function isPermissionMode(value: unknown): value is PermissionMode {
-  return (
-    value === 'request_review' ||
-    value === 'default' ||
-    value === 'auto' ||
-    value === 'turbo'
-  );
+  // 'default' was a duplicate of request_review; keep reading it so a stored
+  // preference from an older build still resolves.
+  if (value === 'default') return true;
+  return value === 'request_review' || value === 'auto' || value === 'turbo';
 }
 
 function loadDefaultMode(): PermissionMode {
   try {
     const raw = localStorage.getItem(DEFAULT_MODE_KEY);
+    if (raw === 'default') return 'request_review';
     if (isPermissionMode(raw)) return raw;
   } catch { /* storage unavailable */ }
-  return 'default';
+  return 'request_review';
 }
 
 function persistDefaultMode(mode: PermissionMode): void {

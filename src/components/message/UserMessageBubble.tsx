@@ -17,6 +17,14 @@ interface CheckpointDiff {
     modified: string[];
     added: string[];
     deleted: string[];
+    /** The snapshot was pruned, so undo can only revert chat history. */
+    missing?: boolean;
+}
+
+interface CheckpointRestoreResult {
+    restored: number;
+    deleted: number;
+    skipped: number;
 }
 
 interface UserMessageBubbleProps {
@@ -105,7 +113,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
                 messageId: message.id,
             });
             setCheckpointDiff(diff);
-            setHasCheckpoint(true);
+            setHasCheckpoint(!diff.missing);
         } catch {
             setCheckpointDiff(null);
             setHasCheckpoint(false);
@@ -117,9 +125,10 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
     const handleConfirmUndo = async () => {
         setUndoRestoring(true);
         const sessionId = resolveSessionId();
+        let restoreResult: CheckpointRestoreResult | null = null;
         if (hasCheckpoint && isTauriRuntime() && sessionId) {
             try {
-                await invoke('checkpoint_restore', {
+                restoreResult = await invoke<CheckpointRestoreResult>('checkpoint_restore', {
                     sessionId,
                     messageId: message.id,
                 });
@@ -145,9 +154,14 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
                 })
             );
         }
+        const skipped = restoreResult?.skipped ?? 0;
         showToast(
-            hasCheckpoint ? 'Restored files and chat to this point' : 'Reverted to this message',
-            'check_circle'
+            !restoreResult
+                ? 'Reverted to this message'
+                : skipped > 0
+                    ? `Restored files and chat, but ${skipped} file${skipped === 1 ? '' : 's'} could not be restored`
+                    : 'Restored files and chat to this point',
+            skipped > 0 ? 'error' : 'check_circle'
         );
     };
 

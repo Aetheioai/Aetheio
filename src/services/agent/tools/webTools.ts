@@ -132,11 +132,10 @@ export const webSearchTool: AgentTool = {
         output:
           'web_search needs a non-empty query. Re-issue the call with a query string, or answer without searching.',
         failed: true,
-        madeProgress: false,
       };
     }
     const { ok, output, results, engine } = await searchWeb(params, { signal: ctx.signal });
-    return { output, results, engine, failed: !ok, madeProgress: ok };
+    return { output, results, engine, failed: !ok };
   },
 };
 
@@ -241,7 +240,6 @@ export const imageSearchTool: AgentTool = {
         site: source === 'pixabay' ? 'pixabay.com' : 'commons.wikimedia.org',
       })),
       failed: !outcome.ok,
-      madeProgress: outcome.ok,
     };
   },
 };

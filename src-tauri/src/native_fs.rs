@@ -36,6 +36,13 @@ pub struct NativeListEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeRevertResult {
+    pub restored: bool,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeListResult {
     pub entries: Vec<NativeListEntry>,
     pub truncated: bool,
@@ -891,6 +898,46 @@ pub async fn native_fs_delete_workspace(
             .map_err(|e| format!("Failed to delete workspace: {e}"))?;
     }
     Ok(true)
+}
+
+/// Restores one file to the baseline captured at the start of the session.
+///
+/// `git checkout -- <path>` was wrong for this control: it reverts to HEAD,
+/// discarding edits the user made before the session, and in a non-repo folder
+/// it deletes the file outright. The session baseline is what "revert this file"
+/// means, and the checkpoint already holds it.
+#[tauri::command]
+pub async fn native_revert_file(
+    app: AppHandle,
+    session_id: String,
+    relative_path: String,
+    message_id: Option<String>,
+) -> Result<NativeRevertResult, String> {
+    let sid = require_session_id(&session_id)?;
+    let res = workspace_for_session(&app, &sid, false).await?;
+    let data_dir = app_data_dir(&app)?;
+    let root = PathBuf::from(&res.workspace.root);
+    let rel = relative_path.trim().to_string();
+    if rel.is_empty() {
+        return Err("A file path is required.".to_string());
+    }
+
+    // A mutating restore must not race a live turn's writes.
+    let _barrier = crate::agent::checkpoints::restore_barrier()
+        .write()
+        .await;
+
+    tokio::task::spawn_blocking(move || {
+        crate::agent::checkpoints::revert_file(
+            &data_dir,
+            &sid,
+            &root,
+            &rel,
+            message_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Revert task failed: {e}"))?
 }
 
 #[cfg(test)]

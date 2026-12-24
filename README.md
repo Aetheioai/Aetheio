@@ -13,8 +13,8 @@
 Connect your own API keys, attach local folders, read and edit real files, run PowerShell or Python, and preview apps and documents — all on your own device with zero relay servers.
 
 <p>
-  <a href="https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.30.0/Aetheio.Setup.0.30.0.exe">
-    <img src="https://img.shields.io/badge/Download_for_Windows-v0.30.0-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download Aetheio v0.30.0 for Windows">
+  <a href="https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.31.0/Aetheio.Setup.0.31.0.exe">
+    <img src="https://img.shields.io/badge/Download_for_Windows-v0.31.0-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download Aetheio v0.31.0 for Windows">
   </a>
 </p>
 
@@ -65,7 +65,7 @@ Every chat turn runs on the **Rust desktop agent runtime** (`src-tauri/src/agent
 | **Local memory** | `memory_search` — zero-LLM local SQLite FTS5/BM25 search (`agent_memory.db`) plus user-editable per-project memory notes injected in the `SessionStable` prompt layer (no background LLM calls) |
 | **Local folders & Git** | Attach local folders or use per-chat managed workspaces, live disk watching, Git branch/diff inspection, **per-file Revert** in Review, and automatic `AGENTS.md` / `CLAUDE.md` / `.aetheio.md` discovery |
 | **Bridged & diag tools** | `read_skill`, `read_project_file`, `search_chats`, `web_search`, `web_fetch`, `image_search`, `preview_file`, `screenshot_url`, and `doctor` (`self_check`) |
-| **Safety, limits & undo** | Hard-denied sibling workspace & internal app-data isolation in all modes; `request_review`, `auto`, and full-bypass `turbo` modes; raised limits (**1,500** warning / **2,000** limit + **100** cleanup reserve, **2,500** requests); per-message SHA-256 checkpoints with **50/session** & **250 MB** pruning; persisted **Undo to this point** |
+| **Safety, limits & undo** | Hard-denied sibling workspace & internal app-data isolation in all modes; `request_review`, `auto`, and full-bypass `turbo` modes; no tool-call, request, or stall caps, so long autonomous runs reach completion; per-message SHA-256 checkpoints with **50/session** & **250 MB** pruning; persisted **Undo to this point** |
 
 ### Bring Your Own Key (BYOK)
 
@@ -114,7 +114,7 @@ Connect your own key for **Exa** (neural search), **Firecrawl**, or **TinyFish**
 
 Download and run the latest Windows installer:
 
-> **[Download Aetheio v0.30.0 (`Aetheio.Setup.0.30.0.exe`)](https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.30.0/Aetheio.Setup.0.30.0.exe)**
+> **[Download Aetheio v0.31.0 (`Aetheio.Setup.0.31.0.exe`)](https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.31.0/Aetheio.Setup.0.31.0.exe)**
 
 On first launch, add a provider API key in the setup wizard (or under **Settings → Providers**), pick a model from the composer, and start chatting.
 

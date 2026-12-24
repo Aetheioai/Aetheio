@@ -157,7 +157,6 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                         <ErrorBoundary name="SubAgentPanel" fallback={null}>
                             <SubAgentPanel
                                 subAgents={message.subAgents}
-                                isLoading={message.isLoading}
                                 workspaceSessionId={workspaceSessionId ?? undefined}
                             />
                         </ErrorBoundary>

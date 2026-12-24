@@ -2,7 +2,6 @@ import type { AgentTool, AgentToolContext, AgentToolResult } from '../toolRegist
 import { getLoadableSkills, getSkillBody, resolveSkill } from '../../skills';
 import { carriedSkillIds } from '../carriedContext';
 
-export const MAX_SKILLS_PER_TURN = 8;
 const LOADED_KEY = 'loadedSkillIds';
 
 function loadedSet(ctx: AgentToolContext): Set<string> {
@@ -27,7 +26,6 @@ function extractSkillQuery(args: any): string {
 
 export const readSkillTool: AgentTool = {
     name: 'read_skill',
-    countsTowardBudget: false,
     getDefinition: () => {
         const skills = getLoadableSkills();
         if (skills.length === 0) return null;
@@ -61,7 +59,6 @@ export const readSkillTool: AgentTool = {
             return {
                 output: `No skill matches "${query}". Use one exact id from the skills catalog in your instructions, or answer without a skill.`,
                 uiSummary: 'Skill not found',
-                madeProgress: false,
                 failed: true,
             };
         }
@@ -70,7 +67,6 @@ export const readSkillTool: AgentTool = {
             return {
                 output: `"${query}" matches several skills: ${options}. Call read_skill again with ONE exact id.`,
                 uiSummary: 'Skill ambiguous',
-                madeProgress: false,
                 failed: true,
             };
         }
@@ -81,7 +77,6 @@ export const readSkillTool: AgentTool = {
             return {
                 output: `Skill "${skill.id}" is already loaded earlier in this reply — its instructions are above. Apply them and write the answer now.`,
                 uiSummary: `${skill.label} (already loaded)`,
-                madeProgress: false,
             };
         }
         // Carried from an earlier turn by the CONTEXT ALREADY LOADED block. It
@@ -93,20 +88,11 @@ export const readSkillTool: AgentTool = {
                     `Skill "${skill.id}" is already loaded in this chat — its instructions are above. ` +
                     'Apply them and write the answer now; do not call read_skill for it again.',
                 uiSummary: `${skill.label} (already loaded)`,
-                madeProgress: false,
-            };
-        }
-        if (loaded.size >= MAX_SKILLS_PER_TURN) {
-            return {
-                output: `Skill limit reached (${MAX_SKILLS_PER_TURN} per reply). Answer using the skills already loaded.`,
-                uiSummary: 'Skill limit reached',
-                madeProgress: false,
-                failed: true,
             };
         }
         const body = getSkillBody(skill);
         if (!body) {
-            return { output: `Skill "${skill.id}" has no instructions available. Answer without it.`, uiSummary: 'Skill unavailable', madeProgress: false, failed: true };
+            return { output: `Skill "${skill.id}" has no instructions available. Answer without it.`, uiSummary: 'Skill unavailable', failed: true };
         }
 
         loaded.add(skill.id);

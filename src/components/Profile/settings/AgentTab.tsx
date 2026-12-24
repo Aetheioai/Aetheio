@@ -84,7 +84,9 @@ interface NoteFormState {
   content: string;
 }
 
-const DEFAULT_MEMORY_PROJECT_ID = 'default';
+// Matches the "global" bucket the agent runner reads when no workspace is
+// attached, so notes authored here actually reach the system prompt.
+const DEFAULT_MEMORY_PROJECT_ID = 'global';
 
 const EMPTY_NOTE_FORM: NoteFormState = {
   editingId: null,

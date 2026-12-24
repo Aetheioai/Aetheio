@@ -76,7 +76,6 @@ interface RustToolExecutionResult {
   images: Array<[string, string]>;
   isError: boolean;
   uiSummary: string | null;
-  madeProgress: boolean | null;
   sources: Array<[string, string]>;
   attachments: AgentFile[];
 }
@@ -182,7 +181,6 @@ function errorToolResult(text: string): RustToolExecutionResult {
     images: [],
     isError: true,
     uiSummary: null,
-    madeProgress: null,
     sources: [],
     attachments: [],
   };
@@ -202,7 +200,6 @@ async function handleToolBridgeRequest(req: ToolBridgeRequestEvent): Promise<Rus
         images: [],
         isError: false,
         uiSummary: `Preview ${target}`,
-        madeProgress: true,
         sources: [],
         attachments: [],
       };
@@ -226,7 +223,6 @@ async function handleToolBridgeRequest(req: ToolBridgeRequestEvent): Promise<Rus
       images: [],
       isError: false,
       uiSummary: `Preview ${target}`,
-      madeProgress: true,
       sources: [],
       attachments: [],
     };
@@ -250,7 +246,6 @@ async function handleToolBridgeRequest(req: ToolBridgeRequestEvent): Promise<Rus
         images: [[shot.base64, shot.mimeType]],
         isError: false,
         uiSummary: `Screenshot ${url}`,
-        madeProgress: true,
         sources: [],
         attachments: [],
       };
@@ -295,7 +290,6 @@ async function handleToolBridgeRequest(req: ToolBridgeRequestEvent): Promise<Rus
       images,
       isError: result.failed === true,
       uiSummary: result.uiSummary ?? null,
-      madeProgress: result.madeProgress ?? null,
       sources,
       attachments: result.attachments ?? [],
     };
@@ -307,8 +301,7 @@ async function handleToolBridgeRequest(req: ToolBridgeRequestEvent): Promise<Rus
 
 export function syncTauriPermissionMode(sessionId: string, mode: string): void {
   if (!isTauriRuntime() || !sessionId) return;
-  const rustMode = mode === 'default' ? 'request_review' : mode;
-  void invoke('agent_set_permission_mode', { sessionId, mode: rustMode }).catch(() => undefined);
+  void invoke('agent_set_permission_mode', { sessionId, mode }).catch(() => undefined);
 }
 
 export function ensureTauriAgentListeners(): Promise<void> {
@@ -419,8 +412,7 @@ export async function* runTauriPiTurn(input: PiTurnInput): AsyncGenerator<PiTurn
       }
     : undefined;
 
-  const rawMode = usePermissionStore.getState().getEffectiveMode(input.sessionId);
-  const permissionMode = rawMode === 'default' ? 'request_review' : rawMode;
+  const permissionMode = usePermissionStore.getState().getEffectiveMode(input.sessionId);
   const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
   const queue: PiTurnChunk[] = [];

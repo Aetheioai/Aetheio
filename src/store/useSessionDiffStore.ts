@@ -359,6 +359,7 @@ interface SessionDiffState {
   clearSession: (sessionId: string) => void;
   clearAll: () => void;
   getChanges: (sessionId: string) => SessionFileChange[];
+  dropChange: (sessionId: string, path: string) => void;
 }
 
 export const useSessionDiffStore = create<SessionDiffState>((set, get) => ({
@@ -424,5 +425,17 @@ export const useSessionDiffStore = create<SessionDiffState>((set, get) => ({
     const map = get().bySession[sessionId.trim()];
     if (!map) return [];
     return Object.values(map).sort((a, b) => b.updatedAt - a.updatedAt);
+  },
+
+  dropChange(sessionId, path) {
+    const id = sessionId.trim();
+    const key = diffMapKey(normalizeSessionDiffPath(path));
+    set((state) => {
+      const map = state.bySession[id];
+      if (!map || !(key in map)) return state;
+      const nextMap = { ...map };
+      delete nextMap[key];
+      return { bySession: { ...state.bySession, [id]: nextMap } };
+    });
   },
 }));

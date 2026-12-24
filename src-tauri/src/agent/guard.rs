@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -357,7 +357,6 @@ pub fn check_payload_error_marker(tool: &str, args: &Value) -> Option<String> {
 pub enum GuardPreCheck {
     Proceed {
         fingerprint: String,
-        call_number: u32,
         is_mutating_cmd: bool,
     },
     SkipDuplicate {
@@ -370,8 +369,95 @@ pub enum GuardPreCheck {
 #[derive(Default)]
 pub struct GuardState {
     pub seen: HashSet<String>,
-    pub tool_calls: u32,
     pub carried_files_cleared: bool,
+    /// Sub-agents spawned this turn. A file mutation clears `seen`, so without a
+    /// cumulative cap the same delegation can be replayed for full cost.
+    pub delegated_subagents: u32,
+}
+
+/// Total sub-agents one turn may spawn, across every `delegate_task` call.
+///
+/// Not a step or stall budget. Dedupe is cleared by every file mutation, so a
+/// model that writes a file between batches could otherwise replay the same
+/// delegation indefinitely and pay for it each time.
+pub const MAX_DELEGATED_SUBAGENTS_PER_TURN: u32 = 40;
+
+/// Batch-scoped record of which sub-agent has already written a path.
+///
+/// Two general sub-agents editing the same file used to race through the
+/// workspace barrier: serialized, but last-writer-wins with no signal to either
+/// agent. Owning a path for the batch turns that silent overwrite into a
+/// reported conflict the model can act on.
+#[derive(Default)]
+pub struct PathOwnership {
+    owners: Mutex<HashMap<String, String>>,
+}
+
+impl PathOwnership {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Claims every path for `owner`. Returns the first conflicting path, if any.
+    pub async fn claim(&self, owner: &str, paths: &[String]) -> Result<(), (String, String)> {
+        let mut owners = self.owners.lock().await;
+        for path in paths {
+            match owners.get(path) {
+                Some(existing) if existing != owner => {
+                    return Err((path.clone(), existing.clone()));
+                }
+                _ => {}
+            }
+        }
+        for path in paths {
+            owners.insert(path.clone(), owner.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Normalized paths a mutating tool will touch, for conflict detection.
+pub fn mutation_targets(tool_name: &str, args: &Value) -> Vec<String> {
+    let read = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().replace('\\', "/").to_lowercase())
+            .filter(|s| !s.is_empty())
+    };
+    let mut out = Vec::new();
+    match tool_name {
+        "write_file" | "edit_file" => {
+            if let Some(p) = read("path") {
+                out.push(p);
+            }
+        }
+        "manage_file" => {
+            if let Some(p) = read("path") {
+                out.push(p);
+            }
+            if let Some(p) = read("destination") {
+                out.push(p);
+            }
+        }
+        "apply_patch" => {
+            if let Some(patch) = args.get("patch").and_then(|v| v.as_str()) {
+                for line in patch.lines() {
+                    let trimmed = line.trim();
+                    for prefix in ["*** Add File: ", "*** Update File: ", "*** Delete File: "] {
+                        if let Some(rest) = trimmed.strip_prefix(prefix) {
+                            let p = rest.trim().replace('\\', "/").to_lowercase();
+                            if !p.is_empty() {
+                                out.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out.dedup();
+    out
 }
 
 fn is_exempt_from_dedupe(tool_name: &str, args: &Value) -> bool {
@@ -418,6 +504,9 @@ impl ToolGuard {
         let mut s = self.state.lock().await;
         let key = tool_call_fingerprint(tool_name, args);
 
+        // A correctness guard, not a budget: an identical call whose result is
+        // already in context can never produce new information, so replaying it
+        // only burns passes. Resets on the next turn and after a mutation.
         let exempt_from_dedupe = is_exempt_from_dedupe(tool_name, args);
         if !exempt_from_dedupe && s.seen.contains(&key) {
             return GuardPreCheck::SkipDuplicate {
@@ -430,10 +519,24 @@ impl ToolGuard {
             };
         }
 
-        let calls = s.tool_calls + 1;
-        s.tool_calls = calls;
         if !exempt_from_dedupe {
             s.seen.insert(key.clone());
+        }
+
+        if tool_name == "delegate_task" {
+            let requested = args
+                .get("tasks")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len() as u32)
+                .unwrap_or(0);
+            if s.delegated_subagents.saturating_add(requested) > MAX_DELEGATED_SUBAGENTS_PER_TURN {
+                s.seen.remove(&key);
+                return GuardPreCheck::Block(format!(
+                    "This turn has already spawned {} of its {} sub-agent budget; this call would add {requested} more. Split the work into fewer sub-agents, do the rest directly, or start a new turn.",
+                    s.delegated_subagents, MAX_DELEGATED_SUBAGENTS_PER_TURN
+                ));
+            }
+            s.delegated_subagents = s.delegated_subagents.saturating_add(requested);
         }
 
         let is_mutating_cmd = match tool_name {
@@ -455,7 +558,6 @@ impl ToolGuard {
 
         GuardPreCheck::Proceed {
             fingerprint: key,
-            call_number: calls,
             is_mutating_cmd,
         }
     }
@@ -466,7 +568,6 @@ impl ToolGuard {
         fingerprint: &str,
         is_mutating_cmd: bool,
         is_error: bool,
-        _made_progress: Option<bool>,
     ) {
         let mut s = self.state.lock().await;
         let may_mutate = !is_error && is_mutating_tool(tool_name) && is_mutating_cmd;
@@ -528,7 +629,6 @@ mod tests {
         assert!(is_read_only_command("cat src/main.rs"));
         assert!(is_read_only_command("rg foo src/"));
     }
-
     #[test]
     fn canonical_sink_counts_utf16_single_pass_and_caps_prefix() {
         let mut sink = CanonicalSink::new();
@@ -550,7 +650,7 @@ mod tests {
         else {
             panic!("expected proceed");
         };
-        guard.post_record("read_file", &rfp, false, false, None).await;
+        guard.post_record("read_file", &rfp, false, false).await;
 
         for action in ["list", "output"] {
             let proc_args = json!({ "action": action, "process_id": "proc_1" });
@@ -560,7 +660,7 @@ mod tests {
                 panic!("expected proceed");
             };
             assert!(!is_mutating_cmd);
-            guard.post_record("manage_process", &fingerprint, is_mutating_cmd, false, None).await;
+            guard.post_record("manage_process", &fingerprint, is_mutating_cmd, false).await;
         }
         assert!(!guard.is_carried_files_cleared().await);
         assert!(matches!(
@@ -607,7 +707,7 @@ mod tests {
         let GuardPreCheck::Proceed { fingerprint, .. } = guard.pre_check("read_file", &args).await else {
             panic!("expected proceed");
         };
-        guard.post_record("read_file", &fingerprint, false, false, None).await;
+        guard.post_record("read_file", &fingerprint, false, false).await;
 
         assert!(matches!(
             guard.pre_check("read_file", &args).await,
@@ -620,12 +720,98 @@ mod tests {
         else {
             panic!("expected proceed");
         };
-        guard.post_record("write_file", &wfp, is_mutating_cmd, false, None).await;
+        guard.post_record("write_file", &wfp, is_mutating_cmd, false).await;
 
         // Now read_file is allowed again
         assert!(matches!(
             guard.pre_check("read_file", &args).await,
             GuardPreCheck::Proceed { .. }
         ));
+    }
+
+    fn delegate_args(count: usize) -> serde_json::Value {
+        let tasks: Vec<serde_json::Value> = (0..count)
+            .map(|i| json!({ "task": format!("task {i}") }))
+            .collect();
+        json!({ "tasks": tasks })
+    }
+
+    #[tokio::test]
+    async fn delegation_budget_survives_a_mutation_that_clears_dedupe() {
+        let guard = ToolGuard::new();
+
+        // 20 + 20 exhausts the 40-sub-agent turn budget.
+        for _ in 0..2 {
+            let GuardPreCheck::Proceed { fingerprint, is_mutating_cmd, .. } =
+                guard.pre_check("delegate_task", &delegate_args(20)).await
+            else {
+                panic!("expected proceed");
+            };
+            guard.post_record("delegate_task", &fingerprint, is_mutating_cmd, false).await;
+
+            // A mutation wipes `seen`, so the old guard would replay the batch.
+            let GuardPreCheck::Proceed { fingerprint: fp, is_mutating_cmd: m, .. } =
+                guard.pre_check("write_file", &json!({ "path": "x", "content": "y" })).await
+            else {
+                panic!("expected proceed");
+            };
+            guard.post_record("write_file", &fp, m, false).await;
+        }
+
+        assert!(matches!(
+            guard.pre_check("delegate_task", &delegate_args(1)).await,
+            GuardPreCheck::Block(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn delegation_over_budget_is_blocked_before_running() {
+        let guard = ToolGuard::new();
+        let GuardPreCheck::Block(msg) = guard
+            .pre_check("delegate_task", &delegate_args(MAX_DELEGATED_SUBAGENTS_PER_TURN as usize + 1))
+            .await
+        else {
+            panic!("expected block");
+        };
+        assert!(msg.contains("sub-agent budget"));
+
+        // A blocked call must not consume budget or poison the dedupe set.
+        let GuardPreCheck::Proceed { .. } = guard.pre_check("delegate_task", &delegate_args(5)).await else {
+            panic!("expected proceed after a blocked call");
+        };
+    }
+
+    #[tokio::test]
+    async fn path_ownership_reports_the_conflicting_owner() {
+        let own = PathOwnership::new();
+        let paths = vec!["src/a.rs".to_string()];
+
+        assert!(own.claim("agent-1", &paths).await.is_ok());
+        // The same owner may write again.
+        assert!(own.claim("agent-1", &paths).await.is_ok());
+
+        let conflict = own.claim("agent-2", &paths).await.unwrap_err();
+        assert_eq!(conflict.0, "src/a.rs");
+        assert_eq!(conflict.1, "agent-1");
+
+        // A different path is free.
+        assert!(own.claim("agent-2", &["src/b.rs".to_string()]).await.is_ok());
+    }
+
+    #[test]
+    fn mutation_targets_normalizes_paths_and_reads_patch_headers() {
+        assert_eq!(
+            mutation_targets("write_file", &json!({ "path": "Src\\A.RS" })),
+            vec!["src/a.rs"]
+        );
+        assert_eq!(
+            mutation_targets("manage_file", &json!({ "action": "move", "path": "a.txt", "destination": "b.txt" })),
+            vec!["a.txt", "b.txt"]
+        );
+        let patch = json!({
+            "patch": "*** Begin Patch\n*** Update File: src/x.rs\n*** Add File: src/y.rs\n*** End Patch"
+        });
+        assert_eq!(mutation_targets("apply_patch", &patch), vec!["src/x.rs", "src/y.rs"]);
+        assert!(mutation_targets("read_file", &json!({ "path": "a.txt" })).is_empty());
     }
 }

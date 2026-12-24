@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy } from 'lucide-react';
 import type { SubAgentRun } from '../../types';
 import { cn } from '../../lib/utils';
@@ -79,7 +79,10 @@ const SubAgentRow: React.FC<{
 }> = React.memo(({ agent, now, workspaceSessionId }) => {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
   const detailsId = useId();
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const isRunning = agent.status === 'running';
   const isFailed = agent.status === 'failed';
@@ -103,7 +106,8 @@ const SubAgentRow: React.FC<{
     if (!text) return;
     if (!(await copyText(text))) return;
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
   };
 
   return (
@@ -204,7 +208,7 @@ const SubAgentRow: React.FC<{
             expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
           )}
         >
-          <div className="min-h-0 overflow-hidden">
+          <div className={cn('min-h-0 overflow-hidden', !expanded && 'invisible')}>
             <div className="pb-3.5 pl-[18px] pt-0.5">
               {agent.task && agent.task.trim() !== title && (
                 <p className="mb-2.5 text-[12px] leading-[1.5] text-[var(--color-text-tertiary)]">
@@ -251,14 +255,13 @@ SubAgentRow.displayName = 'SubAgentRow';
 
 export const SubAgentPanel: React.FC<{
   subAgents?: SubAgentRun[];
-  isLoading?: boolean;
   workspaceSessionId?: string;
-}> = React.memo(({ subAgents, isLoading, workspaceSessionId }) => {
+}> = React.memo(({ subAgents, workspaceSessionId }) => {
   const hasRuns = Boolean(subAgents && subAgents.length > 0);
   const batches = useMemo(() => (subAgents ? groupByBatch(subAgents) : []), [subAgents]);
-  const anyRunning = Boolean(
-    isLoading && subAgents?.some((agent) => agent.status === 'running')
-  );
+  // Status alone decides liveness: a reloaded turn can settle while a row is
+  // still marked running, and gating on isLoading froze every duration.
+  const anyRunning = Boolean(subAgents?.some((agent) => agent.status === 'running'));
   const now = useLiveNow(anyRunning);
 
   if (!hasRuns) return null;

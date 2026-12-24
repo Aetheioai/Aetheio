@@ -186,6 +186,34 @@ impl SessionStorage {
                 .map_err(|e| format!("Failed to read entry row: {e}"))?
         };
 
+        Ok(Self::decode_rows(rows))
+    }
+
+    /// Reads the whole transcript. The turn loop must see every entry it wrote,
+    /// including the original user message: a bounded read silently dropped the
+    /// oldest rows once a turn outgrew the limit, so the model lost its own task.
+    /// Auto-compaction keeps the table small between steps.
+    pub fn list_all_entries(&self, descending: bool) -> Result<Vec<StoredEntry>, String> {
+        let order = if descending { "DESC" } else { "ASC" };
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, kind, payload_json, created_at FROM entries ORDER BY id {order}"
+            ))
+            .map_err(|e| format!("Failed to prepare entry query: {e}"))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(|e| format!("Failed to query entries: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Failed to read entry row: {e}"))?;
+
+        Ok(Self::decode_rows(rows))
+    }
+
+    fn decode_rows(rows: Vec<(i64, String, String, i64)>) -> Vec<StoredEntry> {
         let mut entries = Vec::with_capacity(rows.len());
         for (id, kind, payload_json, created_at) in rows {
             match serde_json::from_str::<AgentMessage>(&payload_json) {
@@ -200,7 +228,7 @@ impl SessionStorage {
                 }
             }
         }
-        Ok(entries)
+        entries
     }
 
     pub fn reset(&self, handoff_text: Option<&str>) -> Result<(), String> {
@@ -570,6 +598,26 @@ mod tests {
         }
         match &rows[2].message.content[0] {
             crate::agent::types::ContentPart::Text { text } => assert_eq!(text, "msg-4"),
+            _ => panic!("expected text"),
+        }
+    }
+
+    #[test]
+    fn list_all_entries_returns_every_row_past_any_page_size() {
+        let storage = SessionStorage::open_in_memory().expect("in-memory db");
+        let total = 2_500;
+        for i in 0..total {
+            storage
+                .append_entry("aetheio.user", &sample_user_msg(&format!("msg-{i}")))
+                .unwrap();
+        }
+
+        // A bounded read drops the original task; the turn loop needs all of it.
+        assert_eq!(storage.list_entries(None, 2_000, true).unwrap().len(), 2_000);
+        let all = storage.list_all_entries(false).unwrap();
+        assert_eq!(all.len(), total);
+        match &all[0].message.content[0] {
+            crate::agent::types::ContentPart::Text { text } => assert_eq!(text, "msg-0"),
             _ => panic!("expected text"),
         }
     }

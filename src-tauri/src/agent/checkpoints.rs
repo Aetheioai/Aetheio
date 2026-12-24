@@ -36,6 +36,10 @@ const IGNORED_DIRS: &[&str] = &[
 pub struct FileEntry {
     pub hash: String,
     pub size: u64,
+    /// Last-write time in millis. Lets diff/restore skip re-hashing files that
+    /// obviously did not change; 0 (older manifests) always falls back to hashing.
+    #[serde(default)]
+    pub mtime: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +87,11 @@ pub struct CheckpointDiff {
     pub modified: Vec<String>,
     pub added: Vec<String>,
     pub deleted: Vec<String>,
+    /// True when the snapshot for this message no longer exists (pruned by
+    /// retention). Undo then reverts chat history only, and the UI says so
+    /// instead of claiming files were restored.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,6 +110,16 @@ pub struct CheckpointManager;
 fn global_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Serializes workspace restores against live tool mutations.
+///
+/// `global_lock` only orders checkpoint operations against each other; a running
+/// turn or sub-agent can still write files underneath a restore. Mutating tools
+/// take a read guard, restore takes the write guard.
+pub fn restore_barrier() -> &'static tokio::sync::RwLock<()> {
+    static BARRIER: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
+    BARRIER.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
 fn now_millis() -> i64 {
@@ -127,6 +146,35 @@ fn manifests_dir(session_root: &Path) -> PathBuf {
 fn is_ignored_dir_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     IGNORED_DIRS.iter().any(|ignored| *ignored == lower)
+}
+
+/// Whether a workspace file could have been captured by a checkpoint scan.
+///
+/// Restore deletes current files that the target manifest does not list. Any
+/// file the scan refused to record — too large, unreadable, inside an ignored
+/// directory — must be exempt, or undoing a turn silently deletes a user's
+/// large asset.
+fn is_trackable_file(rel_path: &str, size: u64) -> bool {
+    if size > MAX_FILE_BYTES {
+        return false;
+    }
+    let mut parts = rel_path.split('/');
+    // The last segment is the file name; only directory segments can be ignored.
+    let dirs = parts.clone().count().saturating_sub(1);
+    for dir in parts.by_ref().take(dirs) {
+        if is_ignored_dir_name(dir) {
+            return false;
+        }
+    }
+    true
+}
+
+fn file_mtime_millis(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -256,6 +304,7 @@ struct ScannedFile {
     rel_path: String,
     abs_path: PathBuf,
     size: u64,
+    mtime: i64,
 }
 
 fn scan_workspace(workspace_root: &Path) -> Result<(Vec<ScannedFile>, usize), String> {
@@ -350,6 +399,7 @@ fn scan_workspace(workspace_root: &Path) -> Result<(Vec<ScannedFile>, usize), St
                 rel_path,
                 abs_path: path,
                 size,
+                mtime: file_mtime_millis(&meta),
             });
         }
     }
@@ -465,6 +515,7 @@ fn prune_retention(
         return;
     }
 
+    let mut session_bytes: BTreeMap<PathBuf, u64> = BTreeMap::new();
     let Ok(rd) = fs::read_dir(&root) else {
         return;
     };
@@ -474,6 +525,7 @@ fn prune_retention(
         if !s_root.is_dir() {
             continue;
         }
+        session_bytes.insert(s_root.clone(), dir_size_bytes(&s_root));
         if let Ok(list) = load_manifests(&s_root) {
             for (m_path, manifest) in list {
                 all_manifests.push((s_root.clone(), m_path, manifest));
@@ -490,12 +542,110 @@ fn prune_retention(
         if total_bytes <= max_total_bytes {
             break;
         }
+        let before = session_bytes.get(&s_root).copied().unwrap_or(0);
         let _ = fs::remove_file(&m_path);
         if let Ok(remaining) = load_manifests(&s_root) {
             prune_unreferenced_blobs(&s_root, &remaining);
         }
-        total_bytes = dir_size_bytes(&root);
+        let after = dir_size_bytes(&s_root);
+        session_bytes.insert(s_root, after);
+        total_bytes = total_bytes.saturating_sub(before.saturating_sub(after));
     }
+}
+
+/// Restores a single file to its session baseline.
+///
+/// The baseline is the earliest checkpoint in the session that recorded the
+/// path. If that baseline has the file, the blob is written back; if the path
+/// did not exist in the baseline, it is removed. Returns `Ok(false)` when the
+/// session has no usable baseline — deleting a file with no snapshot would be
+/// unrecoverable.
+pub fn revert_file(
+    app_data_dir: &Path,
+    session_id: &str,
+    workspace_root: &Path,
+    relative_path: &str,
+    message_id: Option<&str>,
+) -> Result<crate::native_fs::NativeRevertResult, String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Err("Session id is required.".to_string());
+    }
+    let clean_rel = validate_relative_path(relative_path)?;
+    let rel_key = clean_rel.to_string_lossy().replace('\\', "/");
+
+    let _guard = global_lock()
+        .lock()
+        .map_err(|_| "Checkpoint lock poisoned.".to_string())?;
+
+    let s_root = session_dir(app_data_dir, sid);
+    let b_root = blobs_dir(&s_root);
+    let manifests = load_manifests(&s_root)?;
+
+    // Prefer the checkpoint for the given message; otherwise the earliest one
+    // in the session, which is the state before the agent touched anything.
+    let baseline = match message_id.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(mid) => manifests
+            .iter()
+            .find(|(_, m)| m.message_id == mid)
+            .map(|(_, m)| m),
+        None => manifests.first().map(|(_, m)| m),
+    };
+    let Some(baseline) = baseline else {
+        return Ok(crate::native_fs::NativeRevertResult {
+            restored: false,
+            deleted: false,
+        });
+    };
+
+    let canon_root = fs::canonicalize(workspace_root).map_err(|e| {
+        format!(
+            "Failed to resolve workspace root {}: {e}",
+            workspace_root.display()
+        )
+    })?;
+
+    let entry = baseline.files.get(&rel_key);
+    if let Some(entry) = entry {
+        if !is_valid_blob_hash(&entry.hash) {
+            return Err(format!("Invalid blob hash in checkpoint for {rel_key}"));
+        }
+        let target = resolve_safe_workspace_path(&canon_root, &rel_key)?;
+        let bytes = fs::read(b_root.join(&entry.hash))
+            .map_err(|e| format!("Checkpoint blob for {rel_key} is missing: {e}"))?;
+        atomic_write_bytes(&target, &bytes)?;
+        return Ok(crate::native_fs::NativeRevertResult {
+            restored: true,
+            deleted: false,
+        });
+    }
+
+    // Not in the baseline. Only delete when the baseline is complete enough to
+    // trust "absent" — an incomplete snapshot cannot prove the file is new.
+    if baseline.skipped_files > 0 {
+        return Err(format!(
+            "Cannot revert \"{rel_key}\": the session snapshot was incomplete, so its absence there is not proof the file was added in this session."
+        ));
+    }
+    let target = resolve_safe_workspace_path(&canon_root, &rel_key)?;
+    if !target.exists() {
+        return Ok(crate::native_fs::NativeRevertResult {
+            restored: false,
+            deleted: false,
+        });
+    }
+    if fs::symlink_metadata(&target)
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        return Err(format!("Cannot revert directory \"{rel_key}\"."));
+    }
+    fs::remove_file(&target).map_err(|e| format!("Failed to remove untracked file \"{rel_key}\": {e}"))?;
+    remove_empty_parent_dirs(&target, &canon_root);
+    Ok(crate::native_fs::NativeRevertResult {
+        restored: false,
+        deleted: true,
+    })
 }
 
 fn remove_empty_parent_dirs(path: &Path, stop_at: &Path) {
@@ -568,11 +718,18 @@ impl CheckpointManager {
                 FileEntry {
                     hash,
                     size: bytes.len() as u64,
+                    mtime: item.mtime,
                 },
             );
         }
 
         let existing = load_manifests(&s_root)?;
+        // A retry reuses the same user-message id. The first snapshot is the
+        // pristine pre-turn state, which is what undo must restore, so keep it
+        // instead of overwriting it with the already-mutated workspace.
+        if let Some((_, first)) = existing.iter().find(|(_, m)| m.message_id == mid) {
+            return Ok(CheckpointSummary::from(first));
+        }
         let max_created = existing.iter().map(|(_, m)| m.created_at).max().unwrap_or(0);
         let created_at = now_millis().max(max_created + 1);
         let id = Uuid::new_v4().to_string();
@@ -590,12 +747,6 @@ impl CheckpointManager {
             .map_err(|e| format!("Failed to serialize checkpoint manifest: {e}"))?;
         let manifest_path = m_root.join(format!("{id}.json"));
         atomic_write_bytes(&manifest_path, &json)?;
-
-        for (old_path, old_manifest) in &existing {
-            if old_manifest.message_id == mid {
-                let _ = fs::remove_file(old_path);
-            }
-        }
 
         prune_retention(
             app_data_dir,
@@ -645,10 +796,16 @@ impl CheckpointManager {
 
         let s_root = session_dir(app_data_dir, sid);
         let manifests = load_manifests(&s_root)?;
-        let (_, target) = manifests
-            .iter()
-            .rfind(|(_, m)| m.message_id == mid)
-            .ok_or_else(|| format!("Checkpoint not found for message id: {mid}"))?;
+        let Some((_, target)) = manifests.iter().rfind(|(_, m)| m.message_id == mid) else {
+            // Retention dropped this snapshot; the message still offers undo.
+            return Ok(CheckpointDiff {
+                message_id: mid.to_string(),
+                modified: Vec::new(),
+                added: Vec::new(),
+                deleted: Vec::new(),
+                missing: true,
+            });
+        };
 
         let workspace_root = PathBuf::from(&target.workspace_root);
         let canon_root = fs::canonicalize(&workspace_root).map_err(|e| {
@@ -673,6 +830,8 @@ impl CheckpointManager {
                 Some(cur) => {
                     if cur.size != entry.size {
                         modified.push(rel_path.clone());
+                    } else if entry.mtime != 0 && cur.mtime == entry.mtime {
+                        // Same size and untouched since the snapshot: cannot differ.
                     } else if let Ok(bytes) = fs::read(&cur.abs_path) {
                         if sha256_hex(&bytes) != entry.hash {
                             modified.push(rel_path.clone());
@@ -695,6 +854,7 @@ impl CheckpointManager {
             modified,
             added,
             deleted,
+            missing: false,
         })
     }
 
@@ -745,10 +905,17 @@ impl CheckpointManager {
         let mut restored = 0usize;
         let mut deleted = 0usize;
         let mut skipped = 0usize;
+        // A snapshot that skipped anything is an incomplete picture of the
+        // workspace, so "not in the manifest" cannot be trusted to mean "added
+        // since". Restore writes files back but deletes nothing.
+        let may_delete_untracked = target.skipped_files == 0;
 
         for (_rel_path, entry, target_path) in validated_entries {
             if let Ok(meta) = fs::metadata(&target_path) {
                 if meta.is_file() && meta.len() == entry.size {
+                    if entry.mtime != 0 && file_mtime_millis(&meta) == entry.mtime {
+                        continue;
+                    }
                     if let Ok(existing_bytes) = fs::read(&target_path) {
                         if sha256_hex(&existing_bytes) == entry.hash {
                             continue;
@@ -770,6 +937,12 @@ impl CheckpointManager {
 
         for cur in current_files {
             if target.files.contains_key(&cur.rel_path) {
+                continue;
+            }
+            // Files the snapshot never recorded (too large, over the file cap,
+            // unreadable) are not "added since" — deleting them loses user data.
+            if !may_delete_untracked || !is_trackable_file(&cur.rel_path, cur.size) {
+                skipped += 1;
                 continue;
             }
             let safe_path = resolve_safe_workspace_path(&canon_root, &cur.rel_path)?;
@@ -860,6 +1033,9 @@ pub async fn checkpoint_restore(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    // Blocks until in-flight mutating tool calls finish, and keeps new ones out
+    // for the duration of the restore.
+    let _barrier = restore_barrier().write().await;
     tokio::task::spawn_blocking(move || {
         CheckpointManager::new().restore_checkpoint(&data_dir, &session_id, &message_id)
     })
@@ -1080,6 +1256,7 @@ mod tests {
             FileEntry {
                 hash: sha256_hex(b"pwned"),
                 size: 5,
+                mtime: 0,
             },
         );
         fs::write(&m_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -1089,6 +1266,166 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("traversal") || err.contains("escapes"));
         assert!(!ws.path().parent().unwrap().join("outside.txt").exists());
+    }
+
+    #[test]
+    fn restore_keeps_files_the_snapshot_could_not_record() {
+        let app_data = TempDir::new("skip_app");
+        let ws = TempDir::new("skip_ws");
+        fs::write(ws.path().join("small.txt"), "tracked").unwrap();
+        let big = vec![b'x'; (MAX_FILE_BYTES + 1) as usize];
+        fs::write(ws.path().join("big.bin"), &big).unwrap();
+        fs::create_dir_all(ws.path().join("node_modules")).unwrap();
+        fs::write(ws.path().join("node_modules/dep.js"), "dep").unwrap();
+
+        let mgr = CheckpointManager::new();
+        let cp = mgr
+            .create_checkpoint(app_data.path(), "sess-s", "m1", ws.path())
+            .unwrap();
+        assert_eq!(cp.file_count, 1);
+        assert!(cp.skipped_files > 0);
+
+        fs::write(ws.path().join("small.txt"), "changed").unwrap();
+        let restored = mgr
+            .restore_checkpoint(app_data.path(), "sess-s", "m1")
+            .unwrap();
+        assert_eq!(restored.restored, 1);
+        assert_eq!(restored.deleted, 0, "untracked files must not be deleted");
+        assert_eq!(fs::read_to_string(ws.path().join("small.txt")).unwrap(), "tracked");
+        assert_eq!(fs::read(ws.path().join("big.bin")).unwrap().len(), big.len());
+        assert!(ws.path().join("node_modules/dep.js").exists());
+    }
+
+    #[test]
+    fn retry_keeps_the_pristine_pre_turn_snapshot() {
+        let app_data = TempDir::new("retry_app");
+        let ws = TempDir::new("retry_ws");
+        fs::write(ws.path().join("f.txt"), "original").unwrap();
+
+        let mgr = CheckpointManager::new();
+        let first = mgr
+            .create_checkpoint(app_data.path(), "sess-r", "msg-1", ws.path())
+            .unwrap();
+
+        // A retry reuses the user message id after the first attempt mutated files.
+        fs::write(ws.path().join("f.txt"), "mutated by first attempt").unwrap();
+        let second = mgr
+            .create_checkpoint(app_data.path(), "sess-r", "msg-1", ws.path())
+            .unwrap();
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(mgr.list_checkpoints(app_data.path(), "sess-r").unwrap().len(), 1);
+
+        mgr.restore_checkpoint(app_data.path(), "sess-r", "msg-1")
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.path().join("f.txt")).unwrap(),
+            "original",
+            "undo must restore the state before the first attempt"
+        );
+    }
+
+    #[test]
+    fn diff_reports_a_pruned_checkpoint_instead_of_failing() {
+        let app_data = TempDir::new("pruned_app");
+        let ws = TempDir::new("pruned_ws");
+        fs::write(ws.path().join("f.txt"), "x").unwrap();
+
+        let mgr = CheckpointManager::new();
+        mgr.create_checkpoint(app_data.path(), "sess-x", "gone", ws.path())
+            .unwrap();
+        mgr.clear_session(app_data.path(), "sess-x").unwrap();
+
+        let diff = mgr.diff_checkpoint(app_data.path(), "sess-x", "gone").unwrap();
+        assert!(diff.missing);
+        assert!(diff.modified.is_empty());
+        assert!(diff.added.is_empty());
+        assert!(diff.deleted.is_empty());
+    }
+
+    #[test]
+    fn unchanged_files_skip_rehashing_on_diff() {
+        let app_data = TempDir::new("mtime_app");
+        let ws = TempDir::new("mtime_ws");
+        fs::write(ws.path().join("f.txt"), "stable").unwrap();
+
+        let mgr = CheckpointManager::new();
+        mgr.create_checkpoint(app_data.path(), "sess-m", "m1", ws.path())
+            .unwrap();
+        let diff = mgr.diff_checkpoint(app_data.path(), "sess-m", "m1").unwrap();
+        assert!(diff.modified.is_empty());
+
+        fs::write(ws.path().join("f.txt"), "stable but longer").unwrap();
+        let diff2 = mgr.diff_checkpoint(app_data.path(), "sess-m", "m1").unwrap();
+        assert_eq!(diff2.modified, vec!["f.txt"]);
+    }
+
+    #[test]
+    fn revert_file_restores_baseline_and_removes_new_files() {
+        let app_data = TempDir::new("rev_app");
+        let ws = TempDir::new("rev_ws");
+        fs::write(ws.path().join("keep.txt"), "baseline").unwrap();
+
+        let mgr = CheckpointManager::new();
+        mgr.create_checkpoint(app_data.path(), "sess-rev", "m1", ws.path())
+            .unwrap();
+
+        // Agent edits keep.txt and creates added.txt.
+        fs::write(ws.path().join("keep.txt"), "edited by agent").unwrap();
+        fs::write(ws.path().join("added.txt"), "new").unwrap();
+
+        let restored = revert_file(app_data.path(), "sess-rev", ws.path(), "keep.txt", None).unwrap();
+        assert!(restored.restored);
+        assert!(!restored.deleted);
+        assert_eq!(fs::read_to_string(ws.path().join("keep.txt")).unwrap(), "baseline");
+
+        let removed = revert_file(app_data.path(), "sess-rev", ws.path(), "added.txt", None).unwrap();
+        assert!(removed.deleted);
+        assert!(!ws.path().join("added.txt").exists());
+    }
+
+    #[test]
+    fn revert_file_without_a_snapshot_touches_nothing() {
+        let app_data = TempDir::new("rev_none_app");
+        let ws = TempDir::new("rev_none_ws");
+        fs::write(ws.path().join("f.txt"), "keep me").unwrap();
+
+        let res = revert_file(app_data.path(), "sess-missing", ws.path(), "f.txt", None).unwrap();
+        assert!(!res.restored && !res.deleted);
+        assert_eq!(fs::read_to_string(ws.path().join("f.txt")).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn revert_file_refuses_to_delete_when_the_baseline_was_incomplete() {
+        let app_data = TempDir::new("rev_skip_app");
+        let ws = TempDir::new("rev_skip_ws");
+        fs::write(ws.path().join("small.txt"), "tracked").unwrap();
+        let big = vec![b'x'; (MAX_FILE_BYTES + 1) as usize];
+        fs::write(ws.path().join("big.bin"), &big).unwrap();
+
+        let mgr = CheckpointManager::new();
+        let cp = mgr
+            .create_checkpoint(app_data.path(), "sess-skip", "m1", ws.path())
+            .unwrap();
+        assert!(cp.skipped_files > 0);
+
+        let err = revert_file(app_data.path(), "sess-skip", ws.path(), "big.bin", None).unwrap_err();
+        assert!(err.contains("incomplete"));
+        assert!(ws.path().join("big.bin").exists());
+    }
+
+    #[test]
+    fn revert_file_rejects_path_escape() {
+        let app_data = TempDir::new("rev_esc_app");
+        let ws = TempDir::new("rev_esc_ws");
+        fs::write(ws.path().join("f.txt"), "x").unwrap();
+        let mgr = CheckpointManager::new();
+        mgr.create_checkpoint(app_data.path(), "sess-esc", "m1", ws.path())
+            .unwrap();
+
+        let err = revert_file(app_data.path(), "sess-esc", ws.path(), "../outside.txt", None)
+            .unwrap_err();
+        assert!(err.contains("traversal") || err.contains("rejected"));
     }
 
     #[test]

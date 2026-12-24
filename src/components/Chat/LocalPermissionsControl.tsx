@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Eye, Info, Lock, Shield, ShieldAlert, X } from 'lucide-react';
+import { Check, ChevronDown, Eye, Info, Shield, ShieldAlert, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import {
   PERMISSION_MODES,
@@ -12,8 +12,6 @@ function PermissionIcon({ mode, size = 14 }: { mode: PermissionMode; size?: numb
   switch (mode) {
     case 'request_review':
       return <Eye size={size} strokeWidth={1.85} className="shrink-0" />;
-    case 'default':
-      return <Lock size={size} strokeWidth={1.85} className="shrink-0" />;
     case 'auto':
       return <Shield size={size} strokeWidth={1.85} className="shrink-0" />;
     case 'turbo':

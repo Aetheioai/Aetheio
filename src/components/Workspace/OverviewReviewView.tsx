@@ -14,6 +14,7 @@ import {
 import { cn } from '../../lib/utils';
 import { isTauriRuntime } from '../../services/native/bridge';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useSessionDiffStore } from '../../store/useSessionDiffStore';
 import { copyText } from '../../utils/clipboard';
 import { useToast } from '../ui/Toast';
 import { WorkspaceDiffViewer } from './WorkspaceDiffViewer';
@@ -256,7 +257,11 @@ const ReviewAccordionItem = memo<{
           className="flex items-center justify-between gap-2 border-t border-[var(--color-border-subtle)]/60 bg-[var(--color-bg-secondary)]/35 px-3 py-1.5 text-[11px]"
         >
           <span className="truncate text-[var(--color-text-secondary)]">
-            Revert <span className="font-medium text-[var(--color-text-primary)]">{name}</span>?
+            {item.kind === 'created' ? (
+              <>Delete <span className="font-medium text-[var(--color-text-primary)]">{name}</span>?</>
+            ) : (
+              <>Revert <span className="font-medium text-[var(--color-text-primary)]">{name}</span>?</>
+            )}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
@@ -324,17 +329,30 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
   const canRevert = isTauriRuntime() && Boolean(activeSessionId);
   const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const revertingPathsRef = useRef<Set<string>>(new Set());
 
   const handleRevertFile = useCallback(
     async (relativePath: string) => {
       if (!activeSessionId || !isTauriRuntime()) return;
+      // Two rows reverting the same path would race the same baseline blob.
+      if (revertingPathsRef.current.has(relativePath)) return;
+      revertingPathsRef.current.add(relativePath);
       try {
-        await invoke('native_git_revert_file', {
-          sessionId: activeSessionId,
-          relativePath,
-        });
+        const result = await invoke<{ restored: boolean; deleted: boolean }>(
+          'native_revert_file',
+          {
+            sessionId: activeSessionId,
+            relativePath,
+            messageId: null,
+          }
+        );
         const { name } = splitPath(relativePath);
-        showToast(`Reverted ${name}`, 'check_circle');
+        if (!result.restored && !result.deleted) {
+          showToast(`No snapshot for ${name} — nothing to revert to.`, 'info');
+        } else {
+          showToast(result.deleted ? `Removed ${name}` : `Reverted ${name}`, 'check_circle');
+        }
+        useSessionDiffStore.getState().dropChange(activeSessionId, relativePath);
         onRefresh();
       } catch (err) {
         const message =
@@ -344,6 +362,8 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
               ? err.message.trim()
               : 'Could not revert file.';
         showToast(message, 'error');
+      } finally {
+        revertingPathsRef.current.delete(relativePath);
       }
     },
     [activeSessionId, onRefresh, showToast]

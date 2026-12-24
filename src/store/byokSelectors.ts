@@ -1,5 +1,5 @@
 import { BYOK_DEFAULT_MODELS, BYOK_PROVIDER_IDS, type AnyProviderId } from '../config/byokProviders';
-import { deriveModelLabel } from '../config/models';
+import { deriveModelLabel, modelVariantSuffix } from '../config/models';
 import { isProviderConfigured, nextActiveProvider } from './byokStateHelpers';
 import { useByokStore } from './useByokStore';
 
@@ -54,11 +54,23 @@ export function isByokModeActive(): boolean {
 export function getModelDisplayName(modelId: string): string {
   if (!modelId) return 'Aetheio';
   const s = useByokStore.getState();
+  const suffix = modelVariantSuffix(modelId);
+  const withSuffix = (name: string) => {
+    if (!suffix) return name;
+    // Drop any lowercase/duplicate variant already baked into the catalog name.
+    const words = suffix.replace(/[()]/g, ' ').trim().split(/\s+/);
+    const trailing = new RegExp(
+      `\\s*(?:\\(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\)\\s*\\(?')}\\))\\s*$`,
+      'i'
+    );
+    const cleaned = name.replace(trailing, '').trim() || name;
+    return `${cleaned} ${suffix}`;
+  };
   for (const id of [...BYOK_PROVIDER_IDS, ...s.customProviders.map((c) => c.id)]) {
     const added = s.customModelsByProvider[id]?.find((m) => m.id === modelId);
-    if (added) return added.name;
+    if (added) return withSuffix(added.name);
     const catalogued = s.catalogs[id]?.find((m) => m.id === modelId);
-    if (catalogued) return catalogued.name;
+    if (catalogued) return withSuffix(catalogued.name);
   }
   return deriveModelLabel(modelId);
 }

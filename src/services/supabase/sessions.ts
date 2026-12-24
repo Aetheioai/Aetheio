@@ -10,6 +10,7 @@ import type { ChatMessage, ChatSession } from '../../types';
 import { isQuotaError } from '../../utils/quotaErrors';
 import {
   LEGACY_GUEST_UID,
+  LEGACY_SESSION_RECOVERY_FLAG_KEY,
   SESSION_CACHE_KEY_PREFIX,
   SESSION_CACHE_LEGACY_KEY,
   SESSION_CACHE_MAX_ENTRIES,
@@ -21,56 +22,169 @@ import {
 /** Minimum gap between session order bumps caused by streaming checkpoints. */
 const SESSION_TOUCH_MIN_INTERVAL_MS = 30_000;
 const lastSessionTouchAt = new Map<string, number>();
-let legacySessionsRecovered = false;
+let legacyRecoveryPromise: Promise<ChatSession[]> | null = null;
 
+function recoveryAlreadyDone(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return localStorage.getItem(LEGACY_SESSION_RECOVERY_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markRecoveryDone(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LEGACY_SESSION_RECOVERY_FLAG_KEY, '1');
+  } catch {}
+}
+
+export function isValidSessionEntry(item: unknown): item is ChatSession {
+  if (!item || typeof item !== 'object') return false;
+  const id = (item as ChatSession).id;
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+/** Fill missing timestamps so date sorting never produces NaN. */
+export function normalizeSessionEntry(s: ChatSession, userId: string): ChatSession {
+  const now = new Date().toISOString();
+  const createdAt = typeof s.createdAt === 'string' && s.createdAt ? s.createdAt : now;
+  const updatedAt = typeof s.updatedAt === 'string' && s.updatedAt ? s.updatedAt : createdAt;
+  return { ...s, userId, createdAt, updatedAt };
+}
+
+/**
+ * One-time, persisted, idempotent recovery of legacy session lists into the
+ * current guest-local store.
+ *
+ * Runs once per install (flag persisted) so deleted chats are never resurrected,
+ * and legacy keys are removed only after the recovered list has been written to
+ * IndexedDB — a failed write leaves the source data intact for a retry.
+ */
 async function recoverLegacySessionsIntoGuest(userId: string): Promise<ChatSession[]> {
-  if (legacySessionsRecovered || userId !== LEGACY_GUEST_UID) return [];
-  legacySessionsRecovered = true;
+  if (userId !== LEGACY_GUEST_UID) return [];
+  if (recoveryAlreadyDone()) return [];
+  // Concurrent callers await the same run instead of racing and seeing [].
+  if (legacyRecoveryPromise) return legacyRecoveryPromise;
 
-  const collected: ChatSession[] = [];
-  const seenIds = new Set<string>();
-  const addSessions = (list: unknown) => {
-    if (!Array.isArray(list)) return;
-    for (const item of list) {
-      if (item && typeof item === 'object' && typeof (item as ChatSession).id === 'string') {
+  legacyRecoveryPromise = (async () => {
+    const byId = new Map<string, ChatSession>();
+    const addSessions = (list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (!isValidSessionEntry(item)) continue;
         const s = item as ChatSession;
-        if (!seenIds.has(s.id)) {
-          seenIds.add(s.id);
-          collected.push({ ...s, userId });
+        const existing = byId.get(s.id);
+        const candidate = normalizeSessionEntry(s, userId);
+        if (!existing) {
+          byId.set(s.id, candidate);
+          continue;
+        }
+        // Duplicate id across legacy owners: keep the freshest copy.
+        const existingTime = new Date(existing.updatedAt || 0).getTime() || 0;
+        const candidateTime = new Date(candidate.updatedAt || 0).getTime() || 0;
+        if (candidateTime > existingTime) byId.set(s.id, candidate);
+      }
+    };
+
+    const legacyIdbKeys: string[] = [];
+    try {
+      const keys = await localSessionsStore.keys();
+      for (const key of keys) {
+        if (key === userId) continue;
+        legacyIdbKeys.push(key);
+        try {
+          const stored = await localSessionsStore.getItem<ChatSession[]>(key);
+          addSessions(stored);
+        } catch (err) {
+          console.warn(`[Storage] Legacy session recovery could not read key "${key}":`, err);
         }
       }
+    } catch (err) {
+      console.warn('[Storage] Legacy session recovery could not list store keys:', err);
     }
-  };
 
-  try {
-    const keys = await localSessionsStore.keys();
-    for (const key of keys) {
-      if (key === userId) continue;
+    const legacyLocalKeys: string[] = [];
+    if (typeof localStorage !== 'undefined') {
       try {
-        const stored = await localSessionsStore.getItem<ChatSession[]>(key);
-        addSessions(stored);
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (!key) continue;
+          const isUserKey = key.startsWith(SESSION_CACHE_KEY_PREFIX);
+          const isLegacyKey = key === SESSION_CACHE_LEGACY_KEY;
+          if (!isUserKey && !isLegacyKey) continue;
+          if (isUserKey && key.slice(SESSION_CACHE_KEY_PREFIX.length) === userId) continue;
+          legacyLocalKeys.push(key);
+          try {
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            addSessions(Array.isArray(parsed) ? parsed : parsed?.sessions);
+          } catch (err) {
+            console.warn(`[Storage] Legacy session recovery skipped malformed cache "${key}":`, err);
+          }
+        }
+      } catch (err) {
+        console.warn('[Storage] Legacy session recovery could not scan localStorage:', err);
+      }
+    }
+
+    const recovered = [...byId.values()];
+    if (recovered.length === 0) {
+      markRecoveryDone();
+      return [];
+    }
+
+    // Merge with whatever the guest store already holds, then persist the full
+    // list to IndexedDB (not just the 50-entry localStorage snapshot).
+    let current: ChatSession[] = [];
+    try {
+      const stored = await localSessionsStore.getItem<ChatSession[]>(userId);
+      if (Array.isArray(stored)) current = stored;
+    } catch {}
+    const mergedById = new Map<string, ChatSession>();
+    for (const s of current) {
+      if (isValidSessionEntry(s)) mergedById.set(s.id, normalizeSessionEntry(s, userId));
+    }
+    for (const s of recovered) {
+      if (!mergedById.has(s.id)) mergedById.set(s.id, s);
+    }
+    const merged = [...mergedById.values()].sort(
+      (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+    );
+
+    try {
+      await localSessionsStore.setItem(userId, merged);
+    } catch (err) {
+      // Leave legacy data in place so the next launch can retry.
+      console.warn('[Storage] Legacy session recovery could not persist:', err);
+      return merged;
+    }
+
+    // Now that the copy is durable, drop the legacy sources so a later delete
+    // of a recovered chat cannot be undone by a re-scan.
+    for (const key of legacyIdbKeys) {
+      try {
+        await localSessionsStore.removeItem(key);
       } catch {}
     }
-  } catch {}
-
-  if (typeof localStorage !== 'undefined') {
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (!key || !key.startsWith(SESSION_CACHE_KEY_PREFIX)) continue;
-        const owner = key.slice(SESSION_CACHE_KEY_PREFIX.length);
-        if (owner === userId) continue;
+    if (typeof localStorage !== 'undefined') {
+      for (const key of legacyLocalKeys) {
         try {
-          const raw = localStorage.getItem(key);
-          if (!raw) continue;
-          const parsed = JSON.parse(raw);
-          addSessions(Array.isArray(parsed) ? parsed : parsed?.sessions);
+          localStorage.removeItem(key);
         } catch {}
       }
-    } catch {}
-  }
+    }
+    markRecoveryDone();
+    return merged;
+  })();
 
-  return collected;
+  try {
+    return await legacyRecoveryPromise;
+  } finally {
+    legacyRecoveryPromise = null;
+  }
 }
 
 interface DbSessionsContext {
@@ -99,15 +213,26 @@ export const sessionMethods = {
         if (!raw) {
           const legacy = localStorage.getItem(SESSION_CACHE_LEGACY_KEY);
           if (legacy) {
-            localStorage.removeItem(SESSION_CACHE_LEGACY_KEY);
+            // Parse first; only drop the legacy key once the list is known-good.
+            // Deleting before validating destroyed the only copy on a corrupt read.
             try {
               const parsedLegacy = JSON.parse(legacy);
-              const sessionsList = Array.isArray(parsedLegacy) ? parsedLegacy : parsedLegacy.sessions;
+              const sessionsList = Array.isArray(parsedLegacy)
+                ? parsedLegacy
+                : parsedLegacy?.sessions;
               if (Array.isArray(sessionsList)) {
-                this.saveSessionsCache(userId, sessionsList);
-                return sessionsList;
+                const normalized = sessionsList
+                  .filter(isValidSessionEntry)
+                  .map((s) => normalizeSessionEntry(s, userId));
+                if (normalized.length > 0) {
+                  this.saveSessionsCache(userId, normalized);
+                  localStorage.removeItem(SESSION_CACHE_LEGACY_KEY);
+                  return normalized;
+                }
               }
-            } catch {}
+            } catch (err) {
+              console.warn('[Storage] Legacy session cache was unreadable; keeping it:', err);
+            }
           }
           return sessionMemoryCache.get(userId) || [];
         }
@@ -179,7 +304,7 @@ export const sessionMethods = {
     // The memory copy is written on every save and is the freshest source;
     // reading IndexedDB first made each checkpoint pay a full deserialize.
     const memory = sessionMemoryCache.get(userId);
-    if (memory && memory.length > 0 && (userId !== LEGACY_GUEST_UID || legacySessionsRecovered)) {
+    if (memory && memory.length > 0 && (userId !== LEGACY_GUEST_UID || recoveryAlreadyDone())) {
       return memory;
     }
     let current: ChatSession[] = [];
@@ -195,19 +320,13 @@ export const sessionMethods = {
       current = this.getCachedSessions(userId);
     }
 
-    if (userId === LEGACY_GUEST_UID && !legacySessionsRecovered) {
+    if (userId === LEGACY_GUEST_UID && !recoveryAlreadyDone()) {
+      // Recovery persists its own merged list; it returns everything the guest
+      // store should hold, so no extra fire-and-forget write is needed here.
       const recovered = await recoverLegacySessionsIntoGuest(userId);
       if (recovered.length > 0) {
-        const existingIds = new Set(current.map((s) => s.id));
-        const missing = recovered.filter((s) => !existingIds.has(s.id));
-        if (missing.length > 0) {
-          const merged = [...current, ...missing].sort(
-            (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
-          );
-          sessionMemoryCache.set(userId, merged);
-          void this.saveLocalSessions(userId, merged).catch(() => {});
-          return merged;
-        }
+        sessionMemoryCache.set(userId, recovered);
+        return recovered;
       }
     }
 

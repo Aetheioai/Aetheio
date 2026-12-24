@@ -101,7 +101,6 @@ function formatSlice(
         return {
             output: `Invalid line range: end_line (${requestedEnd}) < start_line (${startLine}). Pass end_line >= start_line or omit it.`,
             uiSummary: `Invalid range for ${file.name}`,
-            madeProgress: false,
             failed: true,
         };
     }
@@ -109,7 +108,6 @@ function formatSlice(
         return {
             output: `"${file.name}" has ${lines.length} lines; start_line ${startLine} is past end of file. Pass start_line=1..${lines.length}.`,
             uiSummary: `Range past EOF for ${file.name}`,
-            madeProgress: false,
             failed: true,
         };
     }
@@ -188,7 +186,6 @@ export const readProjectFileTool: AgentTool = {
             return {
                 output: 'No active project. Answer without project files.',
                 uiSummary: 'Project unavailable',
-                madeProgress: false,
                 failed: true,
             };
         }
@@ -199,7 +196,6 @@ export const readProjectFileTool: AgentTool = {
                 output:
                     'read_project_file needs a file name. Call it again with {"file_name": "exact name from the project brief"}, or answer without the file.',
                 uiSummary: 'File name missing',
-                madeProgress: false,
                 failed: true,
             };
         }
@@ -217,7 +213,6 @@ export const readProjectFileTool: AgentTool = {
             return {
                 output: `No project file matches "${query}".${hint} Available: ${names || 'none'}${suffix}.`,
                 uiSummary: 'Project file not found',
-                madeProgress: false,
                 failed: true,
             };
         }
@@ -231,7 +226,6 @@ export const readProjectFileTool: AgentTool = {
                     `"${file.name}" is already loaded in this chat. Use that copy instead of ` +
                     'reading it again — call read_project_file only if the project file changed.',
                 uiSummary: `${file.name} (already loaded)`,
-                madeProgress: false,
             };
         }
 
@@ -240,7 +234,6 @@ export const readProjectFileTool: AgentTool = {
             return {
                 output: `Project file "${file.name}" is listed but its local copy could not be read. Tell the user the file is unavailable; do not invent its contents.`,
                 uiSummary: 'Project file unreadable',
-                madeProgress: false,
                 failed: true,
             };
         }
@@ -291,7 +284,6 @@ export const readProjectFileTool: AgentTool = {
         return {
             output: `Project file "${file.name}" has a format this tool cannot read (${file.type || 'unknown type'}). Tell the user the file is attached to the project but cannot be opened directly, and answer with what you know.`,
             uiSummary: `Cannot read ${file.name}`,
-            madeProgress: false,
             failed: true,
         };
     },

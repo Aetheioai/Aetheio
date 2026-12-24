@@ -396,7 +396,6 @@ pub struct ToolExecutionResult {
     pub images: Vec<(String, String)>, // (base64, mimeType)
     pub is_error: bool,
     pub ui_summary: Option<String>,
-    pub made_progress: Option<bool>,
     pub sources: Vec<(String, String)>, // (title, url)
     pub attachments: Vec<Value>,
 }
