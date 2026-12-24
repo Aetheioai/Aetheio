@@ -1,6 +1,6 @@
 [package]
 name = "aetheio"
-version = "0.31.0"
+version = "0.32.0"
 description = "Aetheio Desktop App"
 authors = ["Aetheio"]
 license = "MIT"

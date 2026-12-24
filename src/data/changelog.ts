@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.31.0';
+export const APP_VERSION = '0.32.0';
 
 interface ChangelogRelease {
   version: string;
@@ -9,6 +9,22 @@ interface ChangelogRelease {
 
 /** Newest first. Keep the latest entry in step with APP_VERSION. */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: '0.32.0',
+    date: '2026-12-24',
+    title: 'Reliability Hardening & Progress-Aware Loop Protection',
+    changes: [
+      'Added progress-aware loop protection that lets long productive tasks keep running while catching repeated identical failures, repeating edit-and-retry cycles, and consecutive duplicate calls.',
+      'Hardened built-in browser automation with form clear/submit options, full-page screenshots with safer size caps, cleaner log handling across navigations, better compatibility with modern web forms, automatic session recovery, and automatic cleanup after turns.',
+      'Improved parallel sub-agents with browser access, conflict detection when concurrent tasks touch the same file, safer report sizing, and accurate cancellation states.',
+      'Fixed long-turn conversation loading so earlier context and the original request are never dropped, and improved local memory indexing, backfill, and whole-word matching.',
+      'Hardened checkpoints and file revert to preserve pre-session edits and untracked files, support non-Git folders, report pruned or skipped files honestly, and prevent restores from conflicting with active turns.',
+      'Strengthened permission checks for destructive actions and relative path escapes, removed the duplicate permission mode, and cleared temporary session approvals when switching modes.',
+      'Improved external tool connections with immediate connect on save, parallel reconnects, cleaner error clearing when disabled, safer lifecycle handling during active calls, and tolerance for a single malformed entry.',
+      'Hardened legacy session recovery so it runs once safely without losing data if a write fails.',
+      'Completed missing provider logos and local-server matching rules, added letter-avatar fallbacks for broken images, preserved model variant suffixes, and marked free models clearly.',
+    ],
+  },
   {
     version: '0.31.0',
     date: '2026-12-23',

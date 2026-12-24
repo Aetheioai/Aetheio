@@ -13,8 +13,8 @@
 Connect your own API keys, attach local folders, read and edit real files, run PowerShell or Python, and preview apps and documents — all on your own device with zero relay servers.
 
 <p>
-  <a href="https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.31.0/Aetheio.Setup.0.31.0.exe">
-    <img src="https://img.shields.io/badge/Download_for_Windows-v0.31.0-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download Aetheio v0.31.0 for Windows">
+  <a href="https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.32.0/Aetheio.Setup.0.32.0.exe">
+    <img src="https://img.shields.io/badge/Download_for_Windows-v0.32.0-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download Aetheio v0.32.0 for Windows">
   </a>
 </p>
 
@@ -114,7 +114,7 @@ Connect your own key for **Exa** (neural search), **Firecrawl**, or **TinyFish**
 
 Download and run the latest Windows installer:
 
-> **[Download Aetheio v0.31.0 (`Aetheio.Setup.0.31.0.exe`)](https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.31.0/Aetheio.Setup.0.31.0.exe)**
+> **[Download Aetheio v0.32.0 (`Aetheio.Setup.0.32.0.exe`)](https://github.com/Aetheioai/aetheio-site/releases/download/agent-harness-v0.32.0/Aetheio.Setup.0.32.0.exe)**
 
 On first launch, add a provider API key in the setup wizard (or under **Settings → Providers**), pick a model from the composer, and start chatting.
 
