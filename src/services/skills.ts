@@ -4,6 +4,7 @@ import pdfSkill from '../skills/read_pdf_skill.md?raw';
 import docxSkill from '../skills/read_docx_skill.md?raw';
 import xlsxSkill from '../skills/read_xlsx_skill.md?raw';
 import replyFormattingSkill from '../skills/read_reply_formatting_skill.md?raw';
+import frontendCraftSkill from '../skills/read_frontend_craft_skill.md?raw';
 import { TOGGLEABLE_TOOLS, type ToggleableToolMeta } from '../config/tools';
 
 const SKILL_REGISTRY: Record<string, string> = {
@@ -13,6 +14,7 @@ const SKILL_REGISTRY: Record<string, string> = {
     'read_docx_skill.md': docxSkill,
     'read_xlsx_skill.md': xlsxSkill,
     'read_reply_formatting_skill.md': replyFormattingSkill,
+    'read_frontend_craft_skill.md': frontendCraftSkill,
 };
 
 interface BuiltinSkill {
@@ -30,6 +32,12 @@ const BUILTIN_SKILLS: BuiltinSkill[] = [
         label: 'Reply Formatting',
         whenToUse: 'Callouts, ```compare/```stats/```timeline/```steps blocks, fold, or image grid.',
         skillFile: 'read_reply_formatting_skill.md',
+    },
+    {
+        id: 'frontend_craft',
+        label: 'Frontend Craft',
+        whenToUse: 'Building, redesigning, or polishing a website, app, UI, component, dashboard, or landing page.',
+        skillFile: 'read_frontend_craft_skill.md',
     },
 ];
 

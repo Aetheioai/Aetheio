@@ -382,10 +382,7 @@ export function useChatExecution({
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
 
-  const handleSendMessageRef = useRef<any>(null);
-  const lastMessageSentAtRef = useRef<number>(0);
-
-  const { handleSendMessage, handleRetry } = useChatTurnRunner({
+  const { handleSendMessage, handleRetry, resumeQueuedMessage, cancelQueuedSends } = useChatTurnRunner({
     activeChatId,
     activeChatIdRef,
     activeSession,
@@ -406,15 +403,10 @@ export function useChatExecution({
     optimisticMessagesBySessionRef,
     onSelectSessionRef,
     currentNavViewRef,
-    lastMessageSentAtRef,
     upsertOptimisticMessage,
     persistMessageBestEffort,
     buildSystemContext,
   });
-
-  useEffect(() => {
-    handleSendMessageRef.current = handleSendMessage;
-  }, [handleSendMessage]);
 
   /**
    * Stop ends the visible "Thinking" state immediately, not when the provider
@@ -441,16 +433,6 @@ export function useChatExecution({
     clearTurnStatus(sessionId);
   }, []);
 
-  const stopDequeueTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
-  useEffect(() => {
-    return () => {
-      for (const timer of stopDequeueTimersRef.current) {
-        clearTimeout(timer);
-      }
-      stopDequeueTimersRef.current.clear();
-    };
-  }, []);
-
   const handleStopGeneration = useCallback((sessionId?: string) => {
     // Callers must hand over a session id, not the click event: a truthy
     // event object is no key in the controller map, so it used to fall into
@@ -466,14 +448,8 @@ export function useChatExecution({
       usePermissionStore.getState().clearSessionRequests(targetId);
       useChatStore.getState().setSessionGenerating(targetId, false);
       finalizeInFlightMessages(targetId);
-      const nextQueued = useChatStore.getState().dequeueQueuedMessage(targetId);
-      if (nextQueued) {
-        const timer = setTimeout(() => {
-          stopDequeueTimersRef.current.delete(timer);
-          handleSendMessageRef.current?.(nextQueued, targetId);
-        }, 0);
-        stopDequeueTimersRef.current.add(timer);
-      }
+      // Stopping ends the turn, so the next queued message starts now.
+      resumeQueuedMessage(targetId);
     } else if (!targetId) {
       // Only a stop with no target at all falls back to stopping everything;
       // a named chat that merely has no live controller must not touch the
@@ -488,13 +464,10 @@ export function useChatExecution({
       }
       useChatStore.getState().clearAllGeneratingSessions();
     }
-  }, [finalizeInFlightMessages]);
+  }, [finalizeInFlightMessages, resumeQueuedMessage]);
 
   const handleStopAllGenerations = useCallback(() => {
-    for (const timer of stopDequeueTimersRef.current) {
-      clearTimeout(timer);
-    }
-    stopDequeueTimersRef.current.clear();
+    cancelQueuedSends();
     for (const [id, controller] of generationControllersRef.current.entries()) {
       controller.abort();
       usePermissionStore.getState().clearSessionRequests(id);
@@ -504,7 +477,7 @@ export function useChatExecution({
     generationControllersRef.current.clear();
     useChatStore.getState().clearAllGeneratingSessions();
     useChatStore.setState({ queuedMessages: {} });
-  }, [finalizeInFlightMessages]);
+  }, [finalizeInFlightMessages, cancelQueuedSends]);
 
   const handleEditMessage = useCallback(
     async (id: string, newText: string) => {

@@ -1,9 +1,12 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronRight, Copy } from 'lucide-react';
+import { Check, ChevronRight, Copy, Layers } from 'lucide-react';
 import type { SubAgentRun } from '../../types';
 import { cn } from '../../lib/utils';
 import { formatElapsedSeconds } from '../../utils/timer';
 import { copyText } from '../../utils/clipboard';
+import { useOverviewTabsStore } from '../../store/useOverviewTabsStore';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useSubAgentTraceStore } from '../../store/useSubAgentTraceStore';
 import { MemoizedMarkdown } from '../message/MemoizedMarkdown';
 
 interface SubAgentBatch {
@@ -54,23 +57,28 @@ function formatDuration(startedAt?: number, endedAt?: number, now?: number): str
   return formatElapsedSeconds(secs);
 }
 
-const StatusDot: React.FC<{ status: SubAgentRun['status'] }> = ({ status }) => {
-  if (status === 'running') {
-    return (
-      <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--color-brand-primary)] opacity-60" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--color-brand-primary)]" />
-      </span>
-    );
-  }
-  if (status === 'completed') {
-    return <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />;
-  }
-  if (status === 'failed') {
-    return <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-red-500" aria-hidden="true" />;
-  }
-  return <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-[var(--color-text-tertiary)]/50" aria-hidden="true" />;
-};
+const StatusDot: React.FC<{ status: SubAgentRun['status'] }> = ({ status }) => (
+  <span
+    aria-hidden="true"
+    className={cn(
+      'flex h-5 w-5 shrink-0 items-center justify-center rounded-md ring-1 ring-inset',
+      status === 'running' && 'bg-[var(--color-brand-primary)]/10 ring-[var(--color-brand-primary)]/20',
+      status === 'completed' && 'bg-emerald-500/10 ring-emerald-500/15',
+      status === 'failed' && 'bg-red-500/10 ring-red-500/15',
+      status === 'cancelled' && 'bg-[var(--color-bg-hover)] ring-[var(--color-border-subtle)]'
+    )}
+  >
+    <span
+      className={cn(
+        'h-1.5 w-1.5 rounded-full',
+        status === 'running' && 'animate-pulse bg-[var(--color-brand-primary)] motion-reduce:animate-none',
+        status === 'completed' && 'bg-emerald-500',
+        status === 'failed' && 'bg-red-500',
+        status === 'cancelled' && 'bg-[var(--color-text-tertiary)]/55'
+      )}
+    />
+  </span>
+);
 
 const SubAgentRow: React.FC<{
   agent: SubAgentRun;
@@ -87,18 +95,37 @@ const SubAgentRow: React.FC<{
   const isRunning = agent.status === 'running';
   const isFailed = agent.status === 'failed';
   const isCancelled = agent.status === 'cancelled';
-  const kindLabel = agent.kind === 'explorer' ? 'Explorer' : 'General';
-  const title = (agent.label || '').trim() || (agent.task || '').trim() || kindLabel;
-  const hasDetail = Boolean((agent.report && agent.report.trim()) || (agent.error && agent.error.trim()) || (agent.task && agent.task.trim() !== title));
+  const title = (agent.label || '').trim() || (agent.task || '').trim() || 'Sub-agent';
+  const hasTask = Boolean(agent.task && agent.task.trim() !== title);
+  const hasReport = Boolean(agent.report && agent.report.trim());
+  const hasError = Boolean(agent.error && agent.error.trim());
+  const opensSidebar = Boolean(workspaceSessionId);
+  const hasDetail = opensSidebar || hasTask || hasReport || hasError;
   const duration = formatDuration(agent.startedAt, agent.endedAt, isRunning ? now : undefined);
 
-  const statusText = isRunning
+  const activityText = isRunning ? (agent.activity || '').trim() : '';
+  const stateLabel = isRunning
     ? 'Running'
     : isFailed
       ? 'Failed'
       : isCancelled
         ? 'Cancelled'
-        : 'Done';
+        : null;
+
+  const handleClick = () => {
+    if (!hasDetail) return;
+    if (workspaceSessionId) {
+      useSubAgentTraceStore.getState().setMeta(workspaceSessionId, agent);
+      useOverviewTabsStore.getState().openSubAgentTab(workspaceSessionId, {
+        batchId: agent.batchId,
+        id: agent.id,
+        title,
+      });
+      useWorkspaceStore.getState().setPanelOpen(true);
+      return;
+    }
+    setExpanded((prev) => !prev);
+  };
 
   const handleCopy = async (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -111,94 +138,80 @@ const SubAgentRow: React.FC<{
   };
 
   return (
-    <div className="border-t border-[var(--color-border-subtle)]/75 first:border-t-0">
-      <div
-        role={hasDetail ? 'button' : undefined}
-        tabIndex={hasDetail ? 0 : undefined}
-        aria-expanded={hasDetail ? expanded : undefined}
-        aria-controls={hasDetail ? detailsId : undefined}
-        onClick={() => hasDetail && setExpanded((prev) => !prev)}
-        onKeyDown={(event) => {
-          if (hasDetail && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            setExpanded((prev) => !prev);
-          }
-        }}
+    <div className="min-w-0">
+      <button
+        type="button"
+        disabled={!hasDetail}
+        aria-label={opensSidebar ? `Open ${title} in sidebar` : undefined}
+        aria-expanded={!opensSidebar && hasDetail ? expanded : undefined}
+        aria-controls={!opensSidebar && hasDetail ? detailsId : undefined}
+        onClick={handleClick}
         className={cn(
-          'group/subagent flex w-full items-start gap-2.5 py-2.5 text-left transition-colors duration-150',
-          hasDetail && 'cursor-pointer hover:bg-[var(--color-bg-hover)]/35 -mx-2 px-2 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-primary)]'
+          'group/subagent flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-[background-color,box-shadow,transform] duration-150',
+          hasDetail
+            ? 'cursor-pointer hover:bg-[var(--color-bg-hover)]/55 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--color-brand-primary)]/45 active:scale-[0.995]'
+            : 'cursor-default'
         )}
       >
-        <div className="mt-[6px] shrink-0">
-          <StatusDot status={agent.status} />
-        </div>
+        <StatusDot status={agent.status} />
 
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="shrink-0 text-[11px] font-medium tracking-[0.01em] text-[var(--color-text-tertiary)]">
-              {kindLabel}
-            </span>
-            <span className="text-[var(--color-text-tertiary)]/50 text-[10px]" aria-hidden="true">
-              ·
-            </span>
-            <span
-              className={cn(
-                'min-w-0 truncate text-[13px] font-medium leading-[1.35]',
-                isFailed
-                  ? 'text-red-600 dark:text-red-400'
-                  : isRunning
-                    ? 'text-[var(--color-text-primary)]'
-                    : 'text-[var(--color-text-primary)]/90'
-              )}
-            >
-              {title}
-            </span>
-          </div>
-
-          {isRunning && agent.activity && (
-            <p className="mt-0.5 truncate text-[12px] leading-[1.4] text-[var(--color-text-tertiary)]">
-              {agent.activity}
-            </p>
-          )}
-          {!isRunning && isFailed && agent.error && !expanded && (
-            <p className="mt-0.5 truncate text-[12px] leading-[1.4] text-red-600/85 dark:text-red-400/85">
-              {agent.error}
-            </p>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2 pt-[2px] text-[11.5px] tabular-nums text-[var(--color-text-tertiary)]">
-          {agent.steps > 0 && (
-            <span className="hidden sm:inline">
-              {agent.steps} {agent.steps === 1 ? 'step' : 'steps'}
-            </span>
-          )}
-          {duration && <span>{duration}</span>}
+        <span className="min-w-0 flex-1">
           <span
             className={cn(
-              'text-[11px] font-medium',
+              'block truncate text-[12.5px] font-medium leading-[1.4]',
               isFailed
-                ? 'text-red-500'
-                : isRunning
-                  ? 'text-[var(--color-brand-primary)]'
-                  : 'text-[var(--color-text-tertiary)]'
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-[var(--color-text-primary)]/90'
             )}
           >
-            {statusText}
+            {title}
           </span>
+          {activityText && (
+            <span className="mt-0.5 block truncate text-[11px] leading-[1.4] text-[var(--color-text-tertiary)]">
+              {activityText}
+            </span>
+          )}
+          {!isRunning && isFailed && hasError && !expanded && (
+            <span className="mt-0.5 block truncate text-[11px] leading-[1.4] text-red-600/80 dark:text-red-400/80">
+              {agent.error}
+            </span>
+          )}
+        </span>
+
+        <span className="flex shrink-0 items-center gap-1.5">
+          {stateLabel && (
+            <span
+              className={cn(
+                'inline-flex items-center rounded-full px-1.5 py-[3px] text-[10px] font-medium leading-none ring-1 ring-inset',
+                isRunning && 'bg-[var(--color-brand-primary)]/10 text-[var(--color-brand-primary)] ring-[var(--color-brand-primary)]/15',
+                isFailed && 'bg-red-500/10 text-red-600 ring-red-500/15 dark:text-red-400',
+                isCancelled && 'bg-[var(--color-bg-hover)] text-[var(--color-text-tertiary)] ring-[var(--color-border-subtle)]'
+              )}
+            >
+              {stateLabel}
+            </span>
+          )}
+          {duration && (
+            <span className="text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+              {duration}
+            </span>
+          )}
+          {!stateLabel && !duration && (
+            <span className="text-[11px] text-[var(--color-text-tertiary)]">Done</span>
+          )}
           {hasDetail && (
             <ChevronRight
-              size={13}
+              size={12}
               className={cn(
-                'opacity-50 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/subagent:opacity-100 motion-reduce:transition-none',
-                expanded && 'rotate-90 opacity-100'
+                'opacity-40 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/subagent:opacity-80 motion-reduce:transition-none',
+                !opensSidebar && expanded && 'rotate-90 opacity-80'
               )}
             />
           )}
-        </div>
-      </div>
+        </span>
+      </button>
 
-      {hasDetail && (
+      {!opensSidebar && hasDetail && (
         <div
           id={detailsId}
           inert={!expanded}
@@ -209,21 +222,21 @@ const SubAgentRow: React.FC<{
           )}
         >
           <div className={cn('min-h-0 overflow-hidden', !expanded && 'invisible')}>
-            <div className="pb-3.5 pl-[18px] pt-0.5">
-              {agent.task && agent.task.trim() !== title && (
-                <p className="mb-2.5 text-[12px] leading-[1.5] text-[var(--color-text-tertiary)]">
+            <div className="mb-1.5 ml-9 mt-1 space-y-2.5 rounded-xl border border-[var(--color-border-subtle)]/80 bg-[var(--color-bg-primary)]/65 p-3">
+              {hasTask && (
+                <p className="whitespace-pre-wrap break-words text-[12px] leading-[1.55] text-[var(--color-text-tertiary)]">
                   {agent.task}
                 </p>
               )}
 
-              {agent.error && (
+              {hasError && (
                 <p className="whitespace-pre-wrap break-words text-[12.5px] leading-[1.55] text-red-600 dark:text-red-400">
                   {agent.error}
                 </p>
               )}
 
-              {agent.report && agent.report.trim() && (
-                <div className="relative">
+              {hasReport && (
+                <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-[var(--color-text-tertiary)]">
                       Report
@@ -233,14 +246,14 @@ const SubAgentRow: React.FC<{
                       onClick={handleCopy}
                       title="Copy report"
                       aria-label="Copy sub-agent report"
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--color-brand-primary)]/45"
                     >
                       {copied ? <Check size={11} /> : <Copy size={11} />}
                       {copied ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                   <div className="markdown-body max-h-96 overflow-y-auto custom-scrollbar pr-1 text-[13px] leading-[1.6] text-[var(--color-text-secondary)]">
-                    <MemoizedMarkdown content={agent.report} workspaceSessionId={workspaceSessionId} />
+                    <MemoizedMarkdown content={agent.report!} workspaceSessionId={workspaceSessionId} />
                   </div>
                 </div>
               )}
@@ -267,12 +280,10 @@ export const SubAgentPanel: React.FC<{
   if (!hasRuns) return null;
 
   return (
-    <section
-      aria-label="Sub-agents"
-      className="my-3 w-full max-w-full border-y border-[var(--color-border-subtle)] py-1"
-    >
-      {batches.map((batch, batchIndex) => {
+    <section aria-label="Sub-agents" className="my-2 w-full max-w-full space-y-2">
+      {batches.map((batch) => {
         const effectiveTotal = Math.max(batch.total, batch.agents.length);
+        const showBatchHeader = effectiveTotal > 1;
         const completedCount = batch.agents.filter((a) => a.status === 'completed').length;
         const failedCount = batch.agents.filter((a) => a.status === 'failed').length;
         const cancelledCount = batch.agents.filter((a) => a.status === 'cancelled').length;
@@ -280,21 +291,17 @@ export const SubAgentPanel: React.FC<{
         const settledCount = completedCount + failedCount + cancelledCount;
         const batchRunning = runningCount > 0;
 
-        let summary: string;
+        let summary = `${effectiveTotal} sub-agents`;
         if (batchRunning) {
-          if (effectiveTotal === 1) {
-            summary = 'Running sub-agent';
-          } else {
-            summary = `${settledCount}/${effectiveTotal} complete — waiting for remaining sub-agents`;
-          }
+          summary = `${settledCount}/${effectiveTotal} sub-agents done`;
         } else if (failedCount > 0 && completedCount > 0) {
-          summary = `${completedCount}/${effectiveTotal} complete · ${failedCount} failed`;
+          summary = `${completedCount}/${effectiveTotal} done · ${failedCount} failed`;
         } else if (failedCount > 0) {
-          summary = failedCount === 1 ? 'Sub-agent failed' : `${failedCount} sub-agents failed`;
+          summary = `${failedCount} sub-agents failed`;
         } else if (cancelledCount > 0 && completedCount === 0) {
-          summary = cancelledCount === 1 ? 'Sub-agent cancelled' : `${cancelledCount} sub-agents cancelled`;
+          summary = `${cancelledCount} sub-agents cancelled`;
         } else {
-          summary = effectiveTotal === 1 ? 'Sub-agent completed' : `${completedCount} sub-agents completed`;
+          summary = `${completedCount} sub-agents done`;
         }
 
         const earliestStart = batch.agents.reduce<number | undefined>(
@@ -312,33 +319,41 @@ export const SubAgentPanel: React.FC<{
         return (
           <div
             key={batch.batchId}
-            className={cn(batchIndex > 0 && 'mt-2 border-t border-[var(--color-border-subtle)] pt-2')}
+            className="w-full min-w-0 overflow-hidden rounded-2xl border border-[var(--color-border-subtle)]/90 bg-[var(--color-bg-secondary)]/55"
           >
-            <div className="flex items-center justify-between gap-3 py-1.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="text-[11.5px] font-medium tracking-[0.01em] text-[var(--color-text-secondary)]">
-                  Sub-agents
-                </span>
-                <span className="text-[var(--color-text-tertiary)]/50 text-[10px]" aria-hidden="true">
-                  ·
-                </span>
-                <span
-                  className={cn(
-                    'truncate text-[12px] leading-[1.35]',
-                    batchRunning ? 'thinking-shimmer-text' : 'text-[var(--color-text-tertiary)]'
-                  )}
-                >
-                  {summary}
-                </span>
+            {showBatchHeader && (
+              <div className="border-b border-[var(--color-border-subtle)]/70 px-3 py-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--color-bg-primary)]/80 text-[var(--color-text-tertiary)] ring-1 ring-[var(--color-border-subtle)]">
+                      <Layers size={11} strokeWidth={1.9} />
+                    </span>
+                    <span className="text-[11.5px] font-medium text-[var(--color-text-secondary)]">
+                      Sub-agents
+                    </span>
+                    <span className="rounded-full bg-[var(--color-bg-hover)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--color-text-tertiary)]">
+                      {effectiveTotal}
+                    </span>
+                  </div>
+                  <div className="flex min-w-0 items-center gap-2 text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+                    <span className={cn('truncate', batchRunning && 'thinking-shimmer-text')}>
+                      {summary}
+                    </span>
+                    {batchDuration && <span className="shrink-0">{batchDuration}</span>}
+                  </div>
+                </div>
+                {batchRunning && (
+                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--color-bg-hover)]">
+                    <div
+                      className="h-full w-full origin-left rounded-full bg-[var(--color-brand-primary)]/65 transition-transform duration-500 ease-out motion-reduce:transition-none"
+                      style={{ transform: `scaleX(${effectiveTotal > 0 ? settledCount / effectiveTotal : 0})` }}
+                    />
+                  </div>
+                )}
               </div>
-              {batchDuration && (
-                <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-text-tertiary)]">
-                  {batchDuration}
-                </span>
-              )}
-            </div>
+            )}
 
-            <div className="divide-y-0">
+            <div className={cn('space-y-0.5', showBatchHeader ? 'p-1.5' : 'p-1')}>
               {batch.agents.map((agent) => (
                 <SubAgentRow
                   key={`${agent.batchId}:${agent.id}`}

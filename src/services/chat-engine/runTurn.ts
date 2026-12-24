@@ -14,8 +14,22 @@ import { activeByokRoute, type ByokRoute } from './byokProvider';
 import { runTauriPiTurn } from './tauriAgent';
 import { createTurnTrace } from './turnTrace';
 
+export type SubAgentTraceEventPayload =
+  | { kind: 'thought'; content: string }
+  | { kind: 'text'; content: string }
+  | { kind: 'rollback'; textLength: number; thoughtLength: number }
+  | {
+      kind: 'tool';
+      toolId: string;
+      name: string;
+      args?: any;
+      output: string;
+      status: string;
+      step: number;
+    };
+
 export interface PiTurnChunk {
-  type: 'text' | 'thought' | 'tool' | 'tool_pending' | 'pass_end' | 'usage' | 'sources' | 'rollback' | 'notice' | 'sub_agent';
+  type: 'text' | 'thought' | 'tool' | 'tool_pending' | 'pass_end' | 'usage' | 'sources' | 'rollback' | 'notice' | 'sub_agent' | 'sub_agent_event';
   textLength?: number;
   thoughtLength?: number;
   content?: string;
@@ -47,6 +61,12 @@ export interface PiTurnChunk {
   steps?: number;
   toolCalls?: number;
   batchTotal?: number;
+  provider?: string;
+  model?: string;
+  openRouterTag?: string;
+  reasoning?: ReasoningLevel;
+  /** Field emitted on `type: 'sub_agent_event'` chunks. */
+  event?: SubAgentTraceEventPayload;
 }
 
 export interface PiTurnInput {

@@ -463,10 +463,10 @@ pub fn native_tool_definitions(allow_commands: bool) -> Vec<ToolDefinition> {
 
     defs.push(ToolDefinition {
         name: "read_skill".to_string(),
-        description: "Load a built-in Aetheio skill guide by ID. Valid IDs: pdf_docs, word_docs, excel_docs, charts_diagrams, math_diagrams, reply_formatting. Load the relevant doc skill before generating .pdf, .docx, or .xlsx files.".to_string(),
+        description: "Load a built-in Aetheio skill guide by ID. Valid IDs: pdf_docs, word_docs, excel_docs, charts_diagrams, math_diagrams, reply_formatting, frontend_craft. Load the relevant doc skill before generating .pdf, .docx, or .xlsx files, and frontend_craft before building or redesigning UI.".to_string(),
         parameters: json!({
             "type": "object",
-            "properties": { "skill": { "type": "string", "description": "Skill ID (pdf_docs, word_docs, excel_docs, charts_diagrams, math_diagrams, reply_formatting)." } },
+            "properties": { "skill": { "type": "string", "description": "Skill ID (pdf_docs, word_docs, excel_docs, charts_diagrams, math_diagrams, reply_formatting, frontend_craft)." } },
             "required": ["skill"]
         }),
     });

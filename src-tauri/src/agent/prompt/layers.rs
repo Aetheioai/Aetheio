@@ -7,7 +7,7 @@ const DESKTOP_FORMATTING: &str = "Use concise Markdown, language-tagged code fen
 const TOOLS_FOOTER: &str = "Only the tools listed for the current request exist; call them natively with valid JSON matching their schemas.";
 
 const DESKTOP_RULES: &[&str] = &[
-    "Discover (`list_dir`, `search`, `read_skill`) first; read a file before editing or overwriting it. Before creating or editing `.pdf`, `.docx`, or `.xlsx` files, load `pdf_docs`, `word_docs`, or `excel_docs` via `read_skill` first (skip if already loaded).",
+    "Discover (`list_dir`, `search`, `read_skill`) first; read a file before editing or overwriting it. Before creating or editing `.pdf`, `.docx`, or `.xlsx` files, load `pdf_docs`, `word_docs`, or `excel_docs` via `read_skill` first (skip if already loaded). Before building, redesigning, or polishing any website, app, UI, component, dashboard, or landing page, load `frontend_craft` via `read_skill` first (skip if already loaded).",
     "Match exact tool schema keys (`write_file`: `path`, `content`; `edit_file`: `path`, `old_text`, `new_text`; `run_command`: `command`). When fixing multiple places or a broken script, prefer one clean `write_file` rewrite over multi-round `edit_file` retries.",
     "Write multi-line Python scripts via `write_file` and run with `run_command` (`python script.py`) instead of inline PowerShell `python -c \"...\"` (avoids `$` expansion). Use Python raw strings (`r\"...\"`) for LaTeX, regexes, and Windows paths.",
     "Ask before deleting files or running destructive commands. Report real tool errors without guessing; inspect the root cause instead of repeating identical failing calls.",

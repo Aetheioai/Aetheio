@@ -148,12 +148,16 @@ impl ManagedProcess {
 
 pub struct NativeProcessManager {
     processes: Arc<Mutex<HashMap<String, Arc<Mutex<ManagedProcess>>>>>,
+    // Serializes terminal creation so two concurrent opens cannot both miss
+    // the reuse scan and spawn duplicate shells for one chat.
+    open_terminal: Mutex<()>,
 }
 
 impl NativeProcessManager {
     pub fn new() -> Self {
         Self {
             processes: Arc::new(Mutex::new(HashMap::new())),
+            open_terminal: Mutex::new(()),
         }
     }
 
@@ -188,6 +192,18 @@ impl NativeProcessManager {
             }
         }
         while tasks.join_next().await.is_some() {}
+        let mut map = self.processes.lock().await;
+        let stale_terminals: Vec<String> = map
+            .iter()
+            .filter_map(|(key, arc)| {
+                let p = arc.try_lock().ok()?;
+                (p.session_id == session_id && p.process_id.starts_with("term_"))
+                    .then(|| key.clone())
+            })
+            .collect();
+        for key in stale_terminals {
+            map.remove(&key);
+        }
     }
 
     pub async fn kill_all(&self) {
@@ -676,6 +692,7 @@ pub async fn native_process_open_terminal(
     session_id: String,
     cwd: Option<String>,
 ) -> Result<NativeProcessInfo, String> {
+    let _open_guard = processes.open_terminal.lock().await;
     let res = workspace_for_session(&app, &session_id, true).await?;
     if !res.workspace.allow_commands {
         return Err(
@@ -702,6 +719,32 @@ pub async fn native_process_open_terminal(
             "Working directory does not exist: {}",
             exec_cwd.display()
         ));
+    }
+
+    // One interactive shell per chat: opening the terminal again must reattach
+    // to the running shell instead of spawning another one.
+    let exec_cwd_str = exec_cwd.to_string_lossy().into_owned();
+    {
+        let map = processes.processes.lock().await;
+        let mut fallback: Option<NativeProcessInfo> = None;
+        for entry in map.values() {
+            let p = entry.lock().await;
+            if p.session_id == session_id
+                && p.status == "running"
+                && p.process_id.starts_with("term_")
+            {
+                let info = p.to_info();
+                if p.cwd == exec_cwd_str {
+                    return Ok(info);
+                }
+                if fallback.is_none() {
+                    fallback = Some(info);
+                }
+            }
+        }
+        if let Some(info) = fallback {
+            return Ok(info);
+        }
     }
 
     let process_id = format!("term_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -747,7 +790,7 @@ pub async fn native_process_open_terminal(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    let cwd_str = exec_cwd.to_string_lossy().into_owned();
+    let cwd_str = exec_cwd_str;
     let cmd_name = Path::new(&shell_info.executable)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -862,6 +905,7 @@ pub async fn native_process_open_terminal(
 
     let app_wait = app.clone();
     let proc_wait = Arc::clone(&proc_arc);
+    let processes_map = Arc::clone(&processes.processes);
     tokio::spawn(async move {
         let status_res = child.wait().await;
         if tokio::time::timeout(Duration::from_millis(500), &mut out_task)
@@ -890,6 +934,11 @@ pub async fn native_process_open_terminal(
             (p.to_info(), Arc::clone(&p.stdin))
         };
         *stdin_arc.lock().await = None;
+        let is_terminal = info.process_id.starts_with("term_");
+        let finished_id = info.process_id.clone();
+        if is_terminal {
+            processes_map.lock().await.remove(&finished_id);
+        }
         let _ = app_wait.emit("native:process:updated", info);
     });
 
@@ -1066,6 +1115,9 @@ pub async fn native_process_stop(
             if let Ok(mut g) = tokio::time::timeout(Duration::from_millis(200), s.lock()).await {
                 *g = None;
             }
+        }
+        if process_id.starts_with("term_") {
+            processes.processes.lock().await.remove(&process_id);
         }
         if let Some(info) = info_opt {
             let _ = app.emit("native:process:updated", info);

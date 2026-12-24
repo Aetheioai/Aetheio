@@ -63,7 +63,6 @@ function renderRunner() {
       optimisticMessagesBySessionRef: { current: new Map() },
       onSelectSessionRef: { current: undefined },
       currentNavViewRef: { current: 'chat' },
-      lastMessageSentAtRef: { current: 0 },
       upsertOptimisticMessage,
       persistMessageBestEffort,
       buildSystemContext: () => '',
@@ -99,6 +98,33 @@ describe('handleRetry during a live turn', () => {
     );
     // Nothing deleted, no controller claimed for the chat.
     expect(setMessages).not.toHaveBeenCalled();
+  });
+});
+
+describe('handleSendMessage while generating', () => {
+  beforeEach(() => {
+    useChatStore.setState({ generatingSessionIds: {}, queuedMessages: {} });
+  });
+
+  it('queues the message instead of starting a second turn', async () => {
+    const { runner, generationControllersRef } = renderRunner();
+    useChatStore.getState().setSessionGenerating('chat-a', true);
+    const followUp = { ...userMessage, id: 'queued-1', text: 'follow up' };
+
+    await runner.handleSendMessage(followUp);
+
+    expect(useChatStore.getState().queuedMessages['chat-a']?.map((m) => m.id)).toEqual(['queued-1']);
+    expect(generationControllersRef.current.has('chat-a')).toBe(false);
+  });
+
+  it('queues while an earlier controller is still winding down', async () => {
+    const { runner, generationControllersRef } = renderRunner();
+    generationControllersRef.current.set('chat-a', new AbortController());
+    const followUp = { ...userMessage, id: 'queued-2', text: 'follow up' };
+
+    await runner.handleSendMessage(followUp);
+
+    expect(useChatStore.getState().queuedMessages['chat-a']?.map((m) => m.id)).toEqual(['queued-2']);
   });
 });
 

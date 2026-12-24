@@ -90,7 +90,7 @@ const ChatHeaderComponent: React.FC<ChatHeaderProps> = ({
             ref={mobileModelBtnRef}
             type="button"
             onClick={() => setIsModelOpen((prev) => !prev)}
-            className="flex h-9 min-h-[36px] items-center gap-1.5 px-2.5 rounded-lg bg-[var(--color-bg-primary)]/90 border border-[var(--color-border-subtle)] text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer"
+            className="flex h-9 min-h-[36px] items-center gap-1.5 px-2.5 rounded-xl bg-[var(--color-bg-secondary)] border border-[var(--color-border-subtle)] text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer"
             aria-label="Select model"
             aria-expanded={isModelOpen}
             aria-haspopup="dialog"
@@ -119,7 +119,7 @@ const ChatHeaderComponent: React.FC<ChatHeaderProps> = ({
             onClick={onToggleProjectDetails}
             aria-label="Toggle project details"
             title="Project details"
-            className="h-9 w-9 min-w-[36px] min-h-[36px] shrink-0 flex items-center justify-center rounded-lg bg-[var(--color-bg-primary)]/85 border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer"
+            className="h-9 w-9 min-w-[36px] min-h-[36px] shrink-0 flex items-center justify-center rounded-xl bg-[var(--color-bg-secondary)] border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] active:scale-95 transition-[background-color,color,border-color,transform] duration-150 cursor-pointer"
           >
             <FolderKanban size={16} strokeWidth={1.8} />
           </button>
@@ -141,11 +141,11 @@ const ChatHeaderComponent: React.FC<ChatHeaderProps> = ({
                 : 'Files in this chat'
             }
             className={cn(
-              'h-9 min-h-[36px] shrink-0 flex items-center justify-center gap-1.5 rounded-lg border transition-colors cursor-pointer',
+              'h-9 min-h-[36px] shrink-0 flex items-center justify-center gap-1.5 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] active:scale-95 transition-[background-color,color,border-color,transform] duration-150 cursor-pointer',
               changedFilesCount > 0 ? 'px-2.5' : 'w-9 min-w-[36px]',
               workspaceOpen
-                ? 'bg-[var(--color-brand-primary)]/10 border-[var(--color-brand-primary)]/35 text-[var(--color-brand-primary)]'
-                : 'bg-[var(--color-bg-primary)]/85 border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]'
+                ? 'bg-[var(--color-bg-secondary)] border-[var(--color-brand-primary)]/35 text-[var(--color-brand-primary)]'
+                : 'bg-[var(--color-bg-secondary)] border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]'
             )}
           >
             <Files size={16} strokeWidth={1.8} />
@@ -163,7 +163,7 @@ const ChatHeaderComponent: React.FC<ChatHeaderProps> = ({
           onClick={onNewChat}
           aria-label="Start new chat"
           title="Start new chat"
-          className="h-9 w-9 min-w-[36px] min-h-[36px] shrink-0 flex items-center justify-center rounded-lg bg-[var(--color-bg-primary)]/85 border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer"
+          className="h-9 w-9 min-w-[36px] min-h-[36px] shrink-0 flex items-center justify-center rounded-xl bg-[var(--color-bg-secondary)] border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] active:scale-95 transition-[background-color,color,border-color,transform] duration-150 cursor-pointer"
         >
           <Plus size={18} strokeWidth={1.8} />
         </button>

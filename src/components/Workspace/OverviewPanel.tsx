@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -52,6 +53,7 @@ import {
 import { OverviewLauncherView } from './OverviewLauncherView';
 import { OverviewReviewView } from './OverviewReviewView';
 import { OverviewTerminalView } from './OverviewTerminalView';
+import { OverviewSubAgentView } from './OverviewSubAgentView';
 import {
   FileIcon,
   TreeRow,
@@ -123,6 +125,8 @@ function TabIcon({ tab }: { tab: OverviewTab }) {
       return <Layers className={cls} strokeWidth={1.8} />;
     case 'preview':
       return <Globe className={cls} strokeWidth={1.8} />;
+    case 'subagent':
+      return <Activity className={cls} strokeWidth={1.8} />;
     case 'file':
       return <FileIcon path={tab.path || tab.title} className={cls} />;
   }
@@ -140,6 +144,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   const [quickQuery, setQuickQuery] = useState('');
   const [quickActiveIdx, setQuickActiveIdx] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [panelEntered, setPanelEntered] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
   const [tabMenu, setTabMenu] = useState<TabContextMenuState | null>(null);
@@ -192,6 +197,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   const openFilesTab = useOverviewTabsStore((s) => s.openFilesTab);
   const openFileTab = useOverviewTabsStore((s) => s.openFileTab);
   const openTerminalTab = useOverviewTabsStore((s) => s.openTerminalTab);
+  const bindTerminalProcess = useOverviewTabsStore((s) => s.bindTerminalProcess);
   const closeTab = useOverviewTabsStore((s) => s.closeTab);
   const closeOtherTabs = useOverviewTabsStore((s) => s.closeOtherTabs);
   const closeAllTabs = useOverviewTabsStore((s) => s.closeAllTabs);
@@ -658,6 +664,61 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     [sessionId, patchPanelUi]
   );
 
+  const stopTerminalTab = useCallback(
+    (tab: OverviewTab) => {
+      if (tab.kind !== 'terminal') return;
+      const bridge = nativeBridge();
+      if (!bridge?.stopProcess) return;
+      let processId =
+        tab.processId && tab.processId.startsWith('term_') ? tab.processId : undefined;
+      if (!processId && !tab.processId) {
+        const bound = new Set(
+          tabs
+            .filter((t) => t.kind === 'terminal' && t.id !== tab.id && t.processId)
+            .map((t) => t.processId!)
+        );
+        processId = panelUi.processes.find(
+          (p) =>
+            p.status === 'running' &&
+            p.processId.startsWith('term_') &&
+            !bound.has(p.processId)
+        )?.processId;
+      }
+      if (processId) void bridge.stopProcess(processId, sessionId).catch(() => undefined);
+    },
+    [sessionId, tabs, panelUi.processes]
+  );
+
+  const handleCloseTab = useCallback(
+    (tab: OverviewTab) => {
+      stopTerminalTab(tab);
+      closeTab(sessionId, tab.id);
+    },
+    [sessionId, closeTab, stopTerminalTab]
+  );
+
+  const handleCloseOtherTabs = useCallback(
+    (keepTabId: string) => {
+      for (const tab of tabs) {
+        if (tab.id !== keepTabId) stopTerminalTab(tab);
+      }
+      closeOtherTabs(sessionId, keepTabId);
+    },
+    [sessionId, tabs, closeOtherTabs, stopTerminalTab]
+  );
+
+  const handleCloseAllTabs = useCallback(() => {
+    for (const tab of tabs) stopTerminalTab(tab);
+    closeAllTabs(sessionId);
+  }, [sessionId, tabs, closeAllTabs, stopTerminalTab]);
+
+  const handleBindTerminalProcess = useCallback(
+    (processId: string) => {
+      bindTerminalProcess(sessionId, activeTab.id, processId);
+    },
+    [sessionId, activeTab.id, bindTerminalProcess]
+  );
+
   const handleRevealInExplorer = (targetPath?: string) => {
     const bridge = nativeBridge();
     if (!bridge?.revealPath) return;
@@ -727,7 +788,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     if (isMod && e.key.toLowerCase() === 'w' && activeTab.kind !== 'overview') {
       e.preventDefault();
       e.stopPropagation();
-      closeTab(sessionId, activeTab.id);
+      handleCloseTab(activeTab);
     }
   };
 
@@ -739,7 +800,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     }
     if (e.key === 'Delete' && tab.kind !== 'overview') {
       e.preventDefault();
-      closeTab(sessionId, tab.id);
+      handleCloseTab(tab);
       return;
     }
     if (tabs.length <= 1) return;
@@ -765,33 +826,65 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       (tabMenu.tab.kind === 'overview' ? closableTabCount > 0 : closableTabCount > 1)
   );
 
+  const panelStyle = isMobile || isFullscreen
+    ? undefined
+    : ({
+        width: numericPanelWidth,
+        '--workspace-panel-width': `${numericPanelWidth}px`,
+      } as React.CSSProperties);
+  const panelInnerStyle = isMobile || isFullscreen ? undefined : { width: numericPanelWidth };
+  const panelMotionClass = isFullscreen
+    ? ''
+    : isMobile
+      ? exiting
+        ? 'anim-workspace-sheet-out pointer-events-none'
+        : panelEntered
+          ? ''
+          : 'anim-workspace-sheet-in'
+      : exiting
+        ? 'anim-workspace-panel-out pointer-events-none'
+        : panelEntered
+          ? ''
+          : 'anim-workspace-panel-in';
+
+  const handlePanelAnimationEnd = (event: React.AnimationEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget || exiting) return;
+    setPanelEntered(true);
+  };
+
   if (!sessionId) {
     return (
       <aside
         className={cn(
           'fixed inset-0 z-[70] flex flex-col bg-[var(--color-bg-primary)] md:relative md:inset-auto md:z-auto md:shrink-0 md:border-l md:border-[var(--color-border-subtle)]',
-          exiting ? 'anim-slide-out-right pointer-events-none' : 'anim-slide-in-right'
+          panelMotionClass
         )}
-        style={isMobile ? undefined : { width: numericPanelWidth }}
+        style={panelStyle}
+        onAnimationEnd={handlePanelAnimationEnd}
         aria-label="Overview panel"
       >
-        <div className="h-[calc(2.75rem+env(safe-area-inset-top,0px))] sm:h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
-          <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">Overview</span>
-          <button
-            type="button"
-            onClick={onClose}
-            title="Close Overview"
-            aria-label="Close Overview"
-            className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
-          >
-            <X size={14} strokeWidth={1.8} />
-          </button>
-        </div>
-        <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
-          <p className="text-[12.5px] font-medium text-[var(--color-text-primary)]">No active session</p>
-          <p className="text-[11.5px] text-[var(--color-text-tertiary)] mt-1.5 leading-relaxed max-w-[220px]">
-            Start or select a conversation to inspect workspace files, changes, and terminals.
-          </p>
+        <div
+          className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden"
+          style={panelInnerStyle}
+        >
+          <div className="h-[calc(2.75rem+env(safe-area-inset-top,0px))] sm:h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
+            <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">Overview</span>
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close Overview"
+              aria-label="Close Overview"
+              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+            >
+              <X size={14} strokeWidth={1.8} />
+            </button>
+          </div>
+          <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
+            <p className="text-[12.5px] font-medium text-[var(--color-text-primary)]">No active session</p>
+            <p className="text-[11.5px] text-[var(--color-text-tertiary)] mt-1.5 leading-relaxed max-w-[220px]">
+              Start or select a conversation to inspect workspace files, changes, and terminals.
+            </p>
+          </div>
         </div>
       </aside>
     );
@@ -805,9 +898,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
             ? 'fixed inset-0 z-[9990] flex flex-col bg-[var(--color-bg-primary)]'
             : 'fixed inset-0 z-[70] flex flex-col bg-[var(--color-bg-primary)] md:relative md:inset-auto md:z-auto md:shrink-0 md:border-l md:border-[var(--color-border-subtle)]',
           !isFullscreen && !isResizing && 'md:transition-[width] md:duration-150 md:ease-out',
-          !isFullscreen && (exiting ? 'anim-slide-out-right pointer-events-none' : 'anim-slide-in-right')
+          !isFullscreen && panelMotionClass
         )}
-        style={isMobile || isFullscreen ? undefined : { width: numericPanelWidth }}
+        style={panelStyle}
+        onAnimationEnd={handlePanelAnimationEnd}
         onKeyDown={handlePanelKeyDown}
         aria-label="Overview panel"
       >
@@ -841,6 +935,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
           </div>
         )}
 
+        <div
+          className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden"
+          style={panelInnerStyle}
+        >
         {/* Top Bar: Folder context + panel actions */}
         <div className="h-[calc(2.75rem+env(safe-area-inset-top,0px))] sm:h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
           <div className="min-w-0 flex items-center gap-2" title={activeFolderTooltip}>
@@ -931,7 +1029,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
             aria-label="Overview tabs"
             onScroll={updateTabOverflow}
             onWheel={handleTabStripWheel}
-            className="flex items-center gap-0.5 px-2 h-9 overflow-x-auto no-scrollbar scroll-smooth"
+            className="flex items-center gap-1 px-2.5 h-10 overflow-x-auto no-scrollbar scroll-smooth"
           >
             {tabs.map((tab, index) => {
               const isActive = tab.id === activeTab.id;
@@ -957,14 +1055,14 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                     onAuxClick={(e) => {
                       if (e.button === 1 && !isOverview) {
                         e.preventDefault();
-                        closeTab(sessionId, tab.id);
+                        handleCloseTab(tab);
                       }
                     }}
                     title={tabTooltip}
                     className={cn(
-                      'group relative flex items-center gap-1.5 h-9 px-2.5 text-[11.5px] shrink-0 max-w-[165px] cursor-pointer select-none transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-brand-primary)]',
+                      'group relative flex items-center gap-1.5 h-7 rounded-lg px-2.5 text-[11.5px] shrink-0 max-w-[165px] cursor-pointer select-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-brand-primary)]',
                       isActive
-                        ? 'text-[var(--color-text-primary)] font-medium'
+                        ? 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] font-medium'
                         : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/45',
                       isMissing && 'opacity-65'
                     )}
@@ -981,7 +1079,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          closeTab(sessionId, tab.id);
+                          handleCloseTab(tab);
                         }}
                         aria-label={`Close ${tab.title}`}
                         className={cn(
@@ -993,12 +1091,6 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                       >
                         <X size={10.5} strokeWidth={2} />
                       </button>
-                    )}
-                    {isActive && (
-                      <span
-                        className="absolute left-2 right-2 bottom-0 h-[2px] rounded-t-full bg-[var(--color-brand-primary)]"
-                        aria-hidden="true"
-                      />
                     )}
                   </div>
                   {isOverview && index === 0 && tabs.length > 1 && (
@@ -1202,7 +1294,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  closeTab(sessionId, tabMenu.tab.id);
+                  handleCloseTab(tabMenu.tab);
                   setTabMenu(null);
                 }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
@@ -1216,7 +1308,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  closeOtherTabs(sessionId, tabMenu.tab.id);
+                  handleCloseOtherTabs(tabMenu.tab.id);
                   setTabMenu(null);
                 }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
@@ -1230,7 +1322,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  closeAllTabs(sessionId);
+                  handleCloseAllTabs();
                   setTabMenu(null);
                 }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
@@ -1465,6 +1557,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               processes={panelUi.processes}
               processesLoaded={panelUi.processesLoaded}
               activeFolderLabel={activeFolderLabel}
+              onSelectProcess={handleBindTerminalProcess}
             />
           )}
 
@@ -1510,6 +1603,15 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               onToggleFullscreen={() => setIsFullscreen((v) => !v)}
             />
           )}
+
+          {activeTab.kind === 'subagent' && activeTab.subAgent && (
+            <OverviewSubAgentView
+              sessionId={sessionId}
+              batchId={activeTab.subAgent.batchId}
+              agentId={activeTab.subAgent.id}
+            />
+          )}
+        </div>
         </div>
       </aside>
     </>

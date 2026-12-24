@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
     Settings,
     X,
+    ChevronDown,
     ChevronRight,
     Folder,
     FolderOpen,
@@ -22,7 +23,7 @@ import { usePinnedSessions } from '../hooks/usePinnedSessions';
 import { nativeBridge } from '../services/native/bridge';
 import { useLocalFolderStore } from '../services/native/localFolders';
 
-const GROUP_LABEL = 'text-[12px] leading-none text-[var(--sb-muted)]';
+const GROUP_LABEL = 'text-[11.5px] font-medium leading-none tracking-[0.01em] text-[var(--color-text-tertiary)]';
 
 const monthName = (date: Date) => date.toLocaleDateString('en-US', { month: 'long' });
 
@@ -386,10 +387,15 @@ const SidebarContent = memo(function SidebarContent({
         <div className="app-sidebar flex h-full flex-col overflow-hidden bg-[var(--color-bg-sidebar)] text-[var(--color-text-primary)]">
             <div className={cn(
                 "flex shrink-0 items-center justify-between gap-2 px-3 pb-2 pt-3",
-                isMobileDrawer && "px-4 pb-2.5 pt-4"
+                isMobileDrawer && "px-3.5 pb-2.5 pt-3.5"
             )}>
                 <div className="flex min-w-0 items-center gap-2">
-                    <AetheioLogo className="h-[18px] w-[18px] shrink-0 text-[var(--color-text-primary)]" />
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] bg-[var(--color-bg-primary)] text-[var(--color-text-primary)] ring-1 ring-[var(--color-border-subtle)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                        <AetheioLogo className="h-[15px] w-[15px]" />
+                    </span>
+                    <span className="font-display truncate text-[14.5px] leading-none text-[var(--color-text-primary)]">
+                        Aetheio
+                    </span>
                 </div>
                 <div className="flex items-center gap-0.5">
                     <button
@@ -409,7 +415,7 @@ const SidebarContent = memo(function SidebarContent({
                         aria-expanded={searchOpen || Boolean(searchQuery)}
                         title="Search conversations"
                         className={cn(
-                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--sb-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors",
+                            "sb-icon-button flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer",
                             (searchOpen || Boolean(searchQuery)) && "bg-[var(--color-bg-hover)] text-[var(--color-text-primary)]"
                         )}
                     >
@@ -418,7 +424,7 @@ const SidebarContent = memo(function SidebarContent({
                     {isMobileDrawer && (
                         <button
                             onClick={closeSidebar}
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--sb-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]/60 cursor-pointer"
+                            className="sb-icon-button flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
                             aria-label="Close sidebar"
                         >
                             <X className="h-[16px] w-[16px]" />
@@ -427,7 +433,7 @@ const SidebarContent = memo(function SidebarContent({
                 </div>
             </div>
 
-            <nav aria-label="Workspace" className={cn("shrink-0 px-2.5 pb-1.5", isMobileDrawer && "px-3")}>
+            <nav aria-label="Workspace" className={cn("shrink-0 px-2.5 pb-2", isMobileDrawer && "px-3")}>
                 <button
                     type="button"
                     onClick={() => navigateAndClose(() => {
@@ -435,22 +441,24 @@ const SidebarContent = memo(function SidebarContent({
                         onNavigate('chat');
                     })}
                     className={cn(
-                        "flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/75 px-2.5 text-left text-[13px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] transition-colors cursor-pointer select-none",
-                        isMobileDrawer && "h-9"
+                        "sb-primary-action flex h-9 w-full items-center gap-2.5 rounded-xl border border-[var(--color-brand-primary)] bg-[var(--color-brand-primary)] px-2.5 text-left text-[13px] font-medium text-[var(--color-on-accent)] shadow-[0_2px_8px_-4px_var(--color-brand-primary)] hover:border-[var(--color-brand-hover)] cursor-pointer select-none",
+                        isMobileDrawer && "h-10"
                     )}
                 >
-                    <Plus size={14} strokeWidth={2} className="shrink-0 text-[var(--color-text-secondary)]" />
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-white/15 text-[var(--color-on-accent)] ring-1 ring-inset ring-white/10">
+                        <Plus size={13} strokeWidth={2.1} />
+                    </span>
                     <span className="truncate">New Conversation</span>
                 </button>
             </nav>
 
             {(searchOpen || Boolean(searchQuery)) && (
-                <div className={cn("shrink-0 px-2.5 pb-1.5", isMobileDrawer && "px-3")}>
+                <div className={cn("anim-reveal-down shrink-0 px-2.5 pb-2", isMobileDrawer && "px-3")}>
                     <div className="relative flex items-center">
                         <Search
                             size={13}
                             strokeWidth={1.85}
-                            className="pointer-events-none absolute left-2.5 text-[var(--sb-muted)]"
+                            className="pointer-events-none absolute left-3 text-[var(--color-text-tertiary)]"
                         />
                         <input
                             ref={searchInputRef}
@@ -466,7 +474,7 @@ const SidebarContent = memo(function SidebarContent({
                             }}
                             placeholder="Search conversations…"
                             aria-label="Search conversations"
-                            className="h-8 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/75 pl-8 pr-7 text-[12.5px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--sb-muted)] focus:border-[var(--color-border-strong)] transition-colors"
+                            className="h-9 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-primary)] pl-8 pr-8 text-[12.5px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-brand-primary)]/45 focus:ring-2 focus:ring-[var(--color-brand-primary)]/10 transition-[border-color,box-shadow]"
                         />
                         {searchQuery && (
                             <button
@@ -476,7 +484,7 @@ const SidebarContent = memo(function SidebarContent({
                                     searchInputRef.current?.focus();
                                 }}
                                 aria-label="Clear search"
-                                className="absolute right-1.5 flex size-5 items-center justify-center rounded text-[var(--sb-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                                className="absolute right-2 flex size-6 items-center justify-center rounded-lg text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
                             >
                                 <X size={12} strokeWidth={2.2} />
                             </button>
@@ -501,10 +509,10 @@ const SidebarContent = memo(function SidebarContent({
 
                 {(hasNativeBridge || Object.keys(workspaces).length > 0) &&
                     (!normalizedSearch || workspaceGroups.length > 0) && (
-                <div className="pt-2.5">
-                    <div className="flex items-center justify-between px-2.5 pb-1.5">
+                <div className="pt-2">
+                    <div className="flex h-7 items-center justify-between pl-2.5 pr-1">
                         <span className={GROUP_LABEL}>Projects</span>
-                        <div className="flex items-center gap-0.5">
+                        <div className="flex items-center gap-0.5 rounded-lg bg-[var(--color-bg-primary)] p-0.5 ring-1 ring-[var(--color-border-subtle)]">
                             <button
                                 ref={filterBtnRef}
                                 type="button"
@@ -522,7 +530,7 @@ const SidebarContent = memo(function SidebarContent({
                                 aria-expanded={filterMenuOpen}
                                 title="Filter and sort projects"
                                 className={cn(
-                                    'flex size-6 items-center justify-center rounded-md text-[var(--sb-muted)] hover:bg-[var(--color-bg-hover)]/70 hover:text-[var(--color-text-primary)] cursor-pointer transition-colors',
+                                    'sb-icon-button flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer',
                                     (hideEmptyProjects || projectSort !== 'recent') && 'text-[var(--color-brand-primary)]'
                                 )}
                             >
@@ -534,7 +542,7 @@ const SidebarContent = memo(function SidebarContent({
                                     onClick={() => void addFolder()}
                                     aria-label="Add project folder"
                                     title="Add project folder"
-                                    className="flex size-6 items-center justify-center rounded-md text-[var(--sb-muted)] hover:bg-[var(--color-bg-hover)]/70 hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
+                                    className="sb-icon-button flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
                                 >
                                     <FolderPlus size={13} strokeWidth={1.85} />
                                 </button>
@@ -676,9 +684,9 @@ const SidebarContent = memo(function SidebarContent({
                                     <div key={workspace.id}>
                                         <div
                                             className={cn(
-                                                "group/proj flex min-h-[36px] items-center rounded-lg hover:bg-[var(--color-bg-hover)]/55 hover:text-[var(--color-text-primary)] lg:min-h-[32px]",
+                                                "group/proj flex min-h-[38px] items-center rounded-xl transition-[background-color,color] duration-150 hover:bg-[var(--color-bg-hover)]/70 hover:text-[var(--color-text-primary)] lg:min-h-[34px]",
                                                 isActiveFolder
-                                                    ? "text-[var(--color-text-primary)]"
+                                                    ? "bg-[var(--color-bg-primary)] text-[var(--color-text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
                                                     : "text-[var(--color-text-secondary)]"
                                             )}
                                         >
@@ -687,13 +695,13 @@ const SidebarContent = memo(function SidebarContent({
                                                 onClick={() => toggleWorkspace(workspace.id)}
                                                 aria-expanded={!collapsed}
                                                 title={workspace.root}
-                                                className="flex min-h-[36px] min-w-0 flex-1 items-center gap-1.5 overflow-hidden px-2 pr-1 text-left lg:min-h-[32px] cursor-pointer"
+                                                className="flex min-h-[38px] min-w-0 flex-1 items-center gap-1.5 overflow-hidden px-2.5 pr-1 text-left lg:min-h-[34px] cursor-pointer"
                                             >
                                                 <ChevronRight
                                                     size={12}
                                                     strokeWidth={2}
                                                     className={cn(
-                                                        "shrink-0 text-[var(--sb-muted)] transition-transform duration-150",
+                                                        "shrink-0 text-[var(--color-text-tertiary)] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
                                                         !collapsed && "rotate-90"
                                                     )}
                                                 />
@@ -702,7 +710,7 @@ const SidebarContent = memo(function SidebarContent({
                                                     strokeWidth={1.75}
                                                     className={cn(
                                                         "shrink-0",
-                                                        isActiveFolder ? "text-[var(--color-brand-primary)]" : "text-[var(--sb-muted)]"
+                                                        isActiveFolder ? "text-[var(--color-brand-primary)]" : "text-[var(--color-text-tertiary)]"
                                                     )}
                                                 />
                                                 <span className={cn("truncate text-[13.5px]", isActiveFolder ? "font-medium" : "font-normal")}>
@@ -722,7 +730,7 @@ const SidebarContent = memo(function SidebarContent({
                                                     onClick={() => navigateAndClose(() => onNewChatInWorkspace(workspace.id))}
                                                     title={`New chat in ${workspace.name}`}
                                                     aria-label={`New chat in ${workspace.name}`}
-                                                    className="flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                                                    className="sb-icon-button flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
                                                 >
                                                     <Plus size={14} strokeWidth={2} />
                                                 </button>
@@ -744,7 +752,7 @@ const SidebarContent = memo(function SidebarContent({
                                                     aria-label={`More options for ${workspace.name}`}
                                                     aria-haspopup="menu"
                                                     aria-expanded={isMenuOpenForFolder}
-                                                    className="flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                                                    className="sb-icon-button flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
                                                 >
                                                     <MoreHorizontal size={14} strokeWidth={1.9} />
                                                 </button>
@@ -752,9 +760,9 @@ const SidebarContent = memo(function SidebarContent({
                                         </div>
 
                                         {!collapsed && (
-                                            <div className="pl-3">
+                                            <div className="ml-3 mt-0.5 space-y-0.5 border-l border-[var(--color-border-subtle)]/80 pl-2">
                                                 {groupSessions.length === 0 ? (
-                                                    <p className="px-2.5 py-1 text-[12px] text-[var(--sb-muted)]">
+                                                    <p className="px-2.5 py-1.5 text-[12px] text-[var(--color-text-tertiary)]">
                                                         No conversations yet
                                                     </p>
                                                 ) : (
@@ -764,7 +772,7 @@ const SidebarContent = memo(function SidebarContent({
                                                             <button
                                                                 type="button"
                                                                 onClick={() => toggleProjectSeeAll(workspace.id)}
-                                                                className="w-full rounded-lg px-2.5 py-1 text-left text-[12px] text-[var(--sb-muted)] hover:bg-[var(--color-bg-hover)]/45 hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
+                                                                className="sb-subtle-button w-full rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)]/55 hover:text-[var(--color-text-primary)] cursor-pointer"
                                                             >
                                                                 {showAll ? 'Show less' : `See all (${groupSessions.length})`}
                                                             </button>
@@ -783,22 +791,22 @@ const SidebarContent = memo(function SidebarContent({
 
                 {(!normalizedSearch || !hasNoGeneralSessions) && (
                 <div className="pt-4">
-                    <div className="flex items-center justify-between px-2.5 pb-1.5">
+                    <div className="flex h-7 items-center justify-between pl-2.5 pr-1.5">
                         <button
                             type="button"
                             onClick={() => setConversationsExpanded((v) => !v)}
                             aria-expanded={conversationsExpanded}
                             className="flex items-center gap-1 text-left cursor-pointer group/conv"
                         >
-                            <span className={cn(GROUP_LABEL, "group-hover/conv:text-[var(--color-text-primary)] transition-colors")}>
+                            <span className={cn(GROUP_LABEL, "transition-colors group-hover/conv:text-[var(--color-text-primary)]")}>
                                 Conversations
                             </span>
-                            <ChevronRight
+                            <ChevronDown
                                 size={12}
                                 strokeWidth={2}
                                 className={cn(
-                                    "text-[var(--sb-muted)] transition-transform duration-150",
-                                    (conversationsExpanded || Boolean(normalizedSearch)) && "rotate-90"
+                                    "text-[var(--color-text-tertiary)] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
+                                    !(conversationsExpanded || Boolean(normalizedSearch)) && "-rotate-90"
                                 )}
                             />
                         </button>
@@ -810,7 +818,7 @@ const SidebarContent = memo(function SidebarContent({
                             })}
                             title="New general conversation"
                             aria-label="New general conversation"
-                            className="flex size-6 items-center justify-center rounded-md text-[var(--sb-muted)] hover:bg-[var(--color-bg-hover)]/70 hover:text-[var(--color-text-primary)] cursor-pointer transition-colors"
+                            className="sb-icon-button flex size-6 items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
                         >
                             <Plus size={14} strokeWidth={2} />
                         </button>
@@ -825,10 +833,10 @@ const SidebarContent = memo(function SidebarContent({
                             )}
 
                             {loading && chatSessions.length === 0 ? (
-                                <div className="flex items-center gap-2 px-2.5 py-2 text-[12.5px] text-[var(--sb-muted)]">
+                                <div className="flex items-center gap-2 px-2.5 py-2.5 text-[12.5px] text-[var(--color-text-tertiary)]">
                                     <span
                                         aria-hidden="true"
-                                        className="h-3 w-3 shrink-0 animate-spin rounded-full border border-[var(--sb-muted)] border-t-transparent"
+                                        className="h-3 w-3 shrink-0 animate-spin rounded-full border border-[var(--color-text-tertiary)] border-t-transparent"
                                     />
                                     Loading chats…
                                 </div>
@@ -837,13 +845,13 @@ const SidebarContent = memo(function SidebarContent({
                                     Unable to load chats. Refresh to try again.
                                 </p>
                             ) : hasNoGeneralSessions ? (
-                                <p className="px-2.5 py-1.5 text-[12px] leading-[1.5] text-[var(--sb-muted)]">
+                                <p className="px-2.5 py-2 text-[12px] leading-[1.5] text-[var(--color-text-tertiary)]">
                                     No conversations yet
                                 </p>
                             ) : (
-                                <div>
+                                <div className="space-y-0.5">
                                     {visibleItems.map((item) => item.type === 'header' ? (
-                                        <div key={item.id} className={cn(GROUP_LABEL, "px-2.5 pb-1 pt-3 first:pt-1")}>
+                                        <div key={item.id} className={cn(GROUP_LABEL, "px-2.5 pb-1 pt-3.5 first:pt-2")}>
                                             {item.label}
                                         </div>
                                     ) : (
@@ -858,20 +866,26 @@ const SidebarContent = memo(function SidebarContent({
             </div>
 
             <div className={cn(
-                "shrink-0 border-t border-[var(--color-border-subtle)] px-2 py-2",
-                isMobileDrawer && "px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2.5"
+                "shrink-0 border-t border-[var(--color-border-subtle)]/80 px-2.5 py-2.5",
+                isMobileDrawer && "px-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] pt-2.5"
             )}>
-                <div className="flex items-center gap-1">
-                    <button
-                        type="button"
-                        onClick={() => navigateAndClose(() => onOpenSettings('general'))}
-                        className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] font-medium text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/65 hover:text-[var(--color-text-primary)] cursor-pointer select-none transition-colors"
-                        title="Settings"
-                    >
-                        <Settings className="h-4 w-4 shrink-0 text-[var(--sb-muted)]" strokeWidth={1.85} />
-                        <span className="truncate">Settings</span>
-                    </button>
-                </div>
+                <button
+                    type="button"
+                    onClick={() => navigateAndClose(() => onOpenSettings('general'))}
+                    className="sb-footer-action group flex h-10 w-full min-w-0 items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-medium text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/75 hover:text-[var(--color-text-primary)] cursor-pointer select-none"
+                    title="Settings"
+                >
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--color-bg-primary)] text-[var(--color-text-secondary)] ring-1 ring-[var(--color-border-subtle)] transition-colors group-hover:text-[var(--color-text-primary)]">
+                        <Settings className="h-[15px] w-[15px]" strokeWidth={1.85} />
+                    </span>
+                    <span className="truncate">Settings</span>
+                    <ChevronRight
+                        size={13}
+                        strokeWidth={1.9}
+                        className="ml-auto shrink-0 -translate-x-1 text-[var(--color-text-tertiary)] opacity-0 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:translate-x-0 group-hover:opacity-70"
+                        aria-hidden="true"
+                    />
+                </button>
             </div>
         </div>
     );
@@ -1052,14 +1066,16 @@ const Sidebar: React.FC<SidebarProps> = ({
                         onPointerCancel={onDrawerPointerEnd}
                         style={isDrawerDragging ? { transition: 'none' } : undefined}
                         className={cn(
-                            "fixed inset-y-0 left-0 h-screen h-[100dvh] pt-safe w-[84%] max-w-[330px] rounded-none bg-[var(--color-bg-sidebar)] border-r border-[var(--color-border-subtle)] flex flex-col overflow-hidden touch-pan-y",
+                            "fixed inset-y-0 left-0 h-screen h-[100dvh] w-[88%] max-w-[340px] touch-pan-y p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))]",
                             // Slide, don't snap. Duration/easing sit on the class so
                             // the drag-to-close gesture can still opt out inline.
                             "transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform",
                             isOpen ? (isDrawerDragging ? '' : 'translate-x-0') : '-translate-x-full'
                         )}
                     >
-                        <SidebarContent {...contentProps} isMobileDrawer />
+                        <div className="app-sidebar flex h-full w-full flex-col overflow-hidden rounded-[22px] border border-[var(--color-border-subtle)] bg-[var(--color-bg-sidebar)] text-[var(--color-text-primary)] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.45)]">
+                            <SidebarContent {...contentProps} isMobileDrawer />
+                        </div>
                     </div>
                 </div>,
                 document.body
@@ -1071,14 +1087,21 @@ const Sidebar: React.FC<SidebarProps> = ({
                 // second, CSS-hidden copy of the session list.
                 <aside
                     className={cn(
-                        "hidden lg:flex flex-col shrink-0 h-screen h-[100dvh] overflow-hidden bg-[var(--color-bg-sidebar)] border-r border-[var(--color-border-subtle)] transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
-                        isOpen ? "w-64" : "w-0"
+                        "hidden lg:flex shrink-0 h-screen h-[100dvh] overflow-hidden bg-transparent transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
+                        isOpen ? "w-[276px]" : "w-0"
                     )}
                     aria-hidden={!isOpen}
                     inert={!isOpen ? true : undefined}
                 >
-                    <div className="w-64 h-full flex flex-col overflow-hidden">
-                        <SidebarContent {...contentProps} />
+                    <div
+                        className={cn(
+                            "h-full w-[276px] shrink-0 py-2 pl-2 pr-1.5 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
+                            isOpen ? "translate-x-0 opacity-100" : "-translate-x-2 opacity-0"
+                        )}
+                    >
+                        <div className="app-sidebar flex h-full w-full flex-col overflow-hidden rounded-[22px] border border-[var(--color-border-subtle)] bg-[var(--color-bg-sidebar)] text-[var(--color-text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.03),0_12px_32px_-24px_rgba(0,0,0,0.25)]">
+                            <SidebarContent {...contentProps} />
+                        </div>
                     </div>
                 </aside>
             )}

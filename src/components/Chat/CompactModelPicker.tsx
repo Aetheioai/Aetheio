@@ -59,6 +59,8 @@ interface CompactModelPickerProps {
 const MAX_SEARCH_ROWS = 40;
 const CATALOG_INITIAL_LIMIT = 24;
 const COMPACTED_HOLD_MS = 6000;
+/** A row must stay under the pointer this long before its effort flyout opens. */
+const MODEL_FLYOUT_OPEN_DELAY_MS = 300;
 
 /** The rail's star pane. Every other pane is a provider id. */
 const FAVORITES_PANE = 'favorites';
@@ -281,6 +283,7 @@ export const CompactModelPicker: React.FC<CompactModelPickerProps> = ({
   const popoverRef = useRef<HTMLDivElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const newModelInputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -699,45 +702,84 @@ export const CompactModelPicker: React.FC<CompactModelPickerProps> = ({
     }
   }, []);
 
+  const cancelHoverOpen = useCallback(() => {
+    if (hoverOpenTimerRef.current) {
+      clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+  }, []);
+
   const scheduleHoverClose = useCallback(() => {
     cancelHoverClose();
+    cancelHoverOpen();
     hoverCloseTimerRef.current = setTimeout(() => {
       setHoveredModel(null);
       setHoveredEndpoint(null);
     }, 120);
-  }, [cancelHoverClose]);
+  }, [cancelHoverClose, cancelHoverOpen]);
 
-  useEffect(() => () => cancelHoverClose(), [cancelHoverClose]);
+  useEffect(() => () => {
+    cancelHoverClose();
+    cancelHoverOpen();
+  }, [cancelHoverClose, cancelHoverOpen]);
 
   const handleRowHoverStart = useCallback(
     (model: SavedModel, rowEl: HTMLDivElement) => {
       if (isMobile) return;
       cancelHoverClose();
-      const popoverRect = popoverRef.current?.getBoundingClientRect();
-      const rowRect = rowEl.getBoundingClientRect();
-      const flyoutWidth = 152;
-      const preferredLeft = (popoverRect?.right ?? rowRect.right) + 6;
-      const left =
-        preferredLeft + flyoutWidth > window.innerWidth - 8
-          ? Math.max(8, (popoverRect?.left ?? rowRect.left) - flyoutWidth - 6)
-          : preferredLeft;
-      const top = Math.max(12, Math.min(rowRect.top - 6, window.innerHeight - 420));
+      cancelHoverOpen();
+
+      // Moving across rows while scrolling should not flash a flyout for every
+      // model that passes under the pointer. Drop the previous one immediately,
+      // then wait for the pointer to settle before opening the next.
       setHoveredModel((prev) => {
         if (
-          prev?.model.provider !== model.provider ||
-          prev?.model.modelId !== model.modelId
+          prev &&
+          (prev.model.provider !== model.provider || prev.model.modelId !== model.modelId)
         ) {
           setFlyoutProviderOpen(false);
           setHoveredEndpoint(null);
+          return null;
         }
-        return { model, top, left };
+        return prev;
       });
-      if (model.provider === 'openrouter' && (endpointStatusByModel[model.modelId] ?? 'idle') === 'idle') {
-        void refreshEndpoints(model.modelId);
-      }
+
+      hoverOpenTimerRef.current = setTimeout(() => {
+        hoverOpenTimerRef.current = null;
+        const popoverRect = popoverRef.current?.getBoundingClientRect();
+        const rowRect = rowEl.getBoundingClientRect();
+        const flyoutWidth = 152;
+        const preferredLeft = (popoverRect?.right ?? rowRect.right) + 6;
+        const left =
+          preferredLeft + flyoutWidth > window.innerWidth - 8
+            ? Math.max(8, (popoverRect?.left ?? rowRect.left) - flyoutWidth - 6)
+            : preferredLeft;
+        const top = Math.max(12, Math.min(rowRect.top - 6, window.innerHeight - 420));
+        setHoveredModel((prev) => {
+          if (
+            prev?.model.provider === model.provider &&
+            prev?.model.modelId === model.modelId
+          ) {
+            return prev;
+          }
+          setFlyoutProviderOpen(false);
+          setHoveredEndpoint(null);
+          return { model, top, left };
+        });
+        if (model.provider === 'openrouter' && (endpointStatusByModel[model.modelId] ?? 'idle') === 'idle') {
+          void refreshEndpoints(model.modelId);
+        }
+      }, MODEL_FLYOUT_OPEN_DELAY_MS);
     },
-    [isMobile, cancelHoverClose, endpointStatusByModel, refreshEndpoints]
+    [isMobile, cancelHoverClose, cancelHoverOpen, endpointStatusByModel, refreshEndpoints]
   );
+
+  const handleModelListScroll = useCallback(() => {
+    cancelHoverOpen();
+    setHoveredModel(null);
+    setHoveredEndpoint(null);
+    setFlyoutProviderOpen(false);
+  }, [cancelHoverOpen]);
 
   const toggleStar = (model: SavedModel) => {
     toggleFavoriteModel(model.provider, model.modelId, modelDisplayName(model.name, model.modelId));
@@ -1212,6 +1254,7 @@ export const CompactModelPicker: React.FC<CompactModelPickerProps> = ({
             {addProviderRailButton}
           </div>
           <div
+            onScroll={handleModelListScroll}
             className={cn(
               'overflow-y-auto overscroll-contain custom-scrollbar p-1.5',
               routingVisible && routingOpen ? 'max-h-[168px]' : 'max-h-[260px]'
@@ -1248,7 +1291,10 @@ export const CompactModelPicker: React.FC<CompactModelPickerProps> = ({
               {addProviderRailButton}
             </div>
           </div>
-          <div className="min-w-0 flex-1 overflow-y-auto overscroll-contain custom-scrollbar p-1.5">
+          <div
+            onScroll={handleModelListScroll}
+            className="min-w-0 flex-1 overflow-y-auto overscroll-contain custom-scrollbar p-1.5"
+          >
             {paneList}
           </div>
         </div>

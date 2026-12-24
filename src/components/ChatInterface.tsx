@@ -624,7 +624,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({
     }, [embedded]);
 
     const effectiveWorkspaceOpen = embedded ? Boolean(externalWorkspaceOpen) : isWorkspaceOpen;
-    const overviewPresence = useCssPresence(effectiveWorkspaceOpen, 180);
+    const overviewPresence = useCssPresence(effectiveWorkspaceOpen, 220);
     const handleCloseWorkspacePanel = useCallback(() => {
         if (embedded) onExternalWorkspaceClose?.();
         else {

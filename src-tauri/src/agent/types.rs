@@ -207,6 +207,33 @@ pub enum SubAgentStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SubAgentTraceEvent {
+    Thought {
+        content: String,
+    },
+    Text {
+        content: String,
+    },
+    Rollback {
+        #[serde(rename = "textLength")]
+        text_length: usize,
+        #[serde(rename = "thoughtLength")]
+        thought_length: usize,
+    },
+    Tool {
+        #[serde(rename = "toolId")]
+        tool_id: String,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        args: Option<Value>,
+        output: String,
+        status: String,
+        step: usize,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PiTurnChunk {
     Text {
@@ -248,6 +275,20 @@ pub enum PiTurnChunk {
         tool_calls: usize,
         #[serde(rename = "batchTotal")]
         batch_total: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(rename = "openRouterTag", skip_serializing_if = "Option::is_none")]
+        open_router_tag: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<ReasoningLevel>,
+    },
+    SubAgentEvent {
+        #[serde(rename = "batchId")]
+        batch_id: String,
+        id: String,
+        event: SubAgentTraceEvent,
     },
     PassEnd {
         #[serde(rename = "hasToolCalls")]

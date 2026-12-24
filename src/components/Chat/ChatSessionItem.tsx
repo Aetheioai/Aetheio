@@ -244,15 +244,21 @@ const ChatSessionItemComponent: React.FC<ChatSessionItemProps> = ({
   return (
     <div
       className={cn(
-        'group relative flex min-h-[40px] items-center select-none rounded-lg lg:min-h-[34px]',
+        'group relative flex min-h-[40px] items-center select-none rounded-xl transition-[background-color,color,box-shadow] duration-150 ease-out lg:min-h-[36px]',
         showActions ? 'z-30' : 'z-auto',
         isActive
-          ? 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] font-medium'
-          : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/55 hover:text-[var(--color-text-primary)]'
+          ? 'bg-[var(--color-bg-primary)] text-[var(--color-text-primary)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.03)] ring-1 ring-[var(--color-border-subtle)]'
+          : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/70 hover:text-[var(--color-text-primary)]'
       )}
     >
+      {isActive && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-[var(--color-brand-primary)]"
+        />
+      )}
       {isEditing ? (
-        <div className="flex min-h-[40px] flex-1 items-center gap-1 px-2 lg:min-h-[34px]">
+        <div className="flex min-h-[40px] flex-1 items-center gap-1 px-2.5 lg:min-h-[36px]">
           <input
             ref={inputRef}
             type="text"
@@ -312,7 +318,7 @@ const ChatSessionItemComponent: React.FC<ChatSessionItemProps> = ({
             }}
             title={displayTitle}
             className={cn(
-              'flex min-h-[40px] min-w-0 flex-1 items-center overflow-hidden px-2.5 text-left lg:min-h-[34px] cursor-pointer',
+              'flex min-h-[40px] min-w-0 flex-1 items-center overflow-hidden pl-3 text-left lg:min-h-[36px] cursor-pointer',
               showRelativeTime ? 'pr-10' : 'pr-9'
             )}
           >
@@ -323,8 +329,8 @@ const ChatSessionItemComponent: React.FC<ChatSessionItemProps> = ({
               <Pin size={11} className="mr-1.5 shrink-0 text-[var(--sb-muted)]" />
             )}
             <span className={cn(
-              'min-w-0 flex-1 truncate font-normal text-[13.5px]',
-              isActive ? 'text-[var(--color-text-primary)] font-medium' : 'text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)]'
+              'min-w-0 flex-1 truncate text-[13px]',
+              isActive ? 'text-[var(--color-text-primary)] font-medium' : 'font-normal text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)]'
             )}>
               {displayTitle}
             </span>
@@ -333,7 +339,7 @@ const ChatSessionItemComponent: React.FC<ChatSessionItemProps> = ({
           {showRelativeTime && !isGenerating && (
             <span
               className={cn(
-                'pointer-events-none absolute right-2.5 text-[11.5px] tabular-nums text-[var(--sb-muted)] transition-opacity duration-150',
+                'pointer-events-none absolute right-2.5 text-[11px] tabular-nums text-[var(--color-text-tertiary)] transition-opacity duration-150',
                 'opacity-0 lg:opacity-100 lg:group-hover:opacity-0 lg:group-focus-within:opacity-0',
                 showActions && 'lg:opacity-0'
               )}
@@ -353,14 +359,14 @@ const ChatSessionItemComponent: React.FC<ChatSessionItemProps> = ({
               aria-haspopup="menu"
               aria-expanded={showActions}
               className={cn(
-                'flex size-8 items-center justify-center rounded-full text-[var(--color-text-tertiary)]',
-                'hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)]',
-                'transition-[opacity,background-color,color] duration-150 ease-out cursor-pointer',
+                'flex size-7 items-center justify-center rounded-lg text-[var(--color-text-tertiary)]',
+                'hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] active:scale-95',
+                'transition-[opacity,background-color,color,transform] duration-150 ease-out cursor-pointer',
                 'opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100',
                 showActions && 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] opacity-100'
               )}
             >
-              <MoreHorizontal size={16} strokeWidth={2} />
+              <MoreHorizontal size={15} strokeWidth={2} />
             </button>
           </div>
         </>

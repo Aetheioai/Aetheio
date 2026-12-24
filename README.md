@@ -95,6 +95,7 @@ Loaded on demand via `read_skill` so full instructions never bloat the context w
 - **Word Documents** (`word_docs`) — styled `.docx` reports, assignments, letters, resumes, cover pages, TOCs, complex-script (Bangla) fonts, and equations.
 - **Excel Workbooks** (`excel_docs`) — `.xlsx` trackers, budgets, financial models, and dashboards with formulas and charts.
 - **Reply Formatting** (`reply_formatting`) — callouts, `compare` / `stats` / `timeline` / `steps` blocks, foldouts, and image grids.
+- **Frontend Craft** (`frontend_craft`) — distinctive, finished websites and app UI: design direction, typography, layout, copy, motion, accessibility, and an anti-slop delete pass.
 
 ### Web & Image Search
 

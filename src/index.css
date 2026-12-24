@@ -926,6 +926,30 @@ html.dev-tier-low .shadow-xl {
     100% { opacity: 0; transform: translateX(12px); }
   }
 
+  /* Docked workspace sidebar: the panel width itself eases open and shut so
+     the conversation reflows with it instead of jumping. The inner content
+     keeps its fixed width and is clipped by the outer panel. */
+  @keyframes workspace-panel-in {
+    0%   { width: 0; opacity: 0.55; }
+    100% { width: var(--workspace-panel-width); opacity: 1; }
+  }
+
+  @keyframes workspace-panel-out {
+    0%   { width: var(--workspace-panel-width); opacity: 1; }
+    100% { width: 0; opacity: 0.35; }
+  }
+
+  /* Fullscreen / mobile workspace panel: a softer fade-and-drift. */
+  @keyframes workspace-sheet-in {
+    0%   { opacity: 0; transform: translateX(28px); }
+    100% { opacity: 1; transform: translateX(0); }
+  }
+
+  @keyframes workspace-sheet-out {
+    0%   { opacity: 1; transform: translateX(0); }
+    100% { opacity: 0; transform: translateX(24px); }
+  }
+
   @keyframes tab-panel-in {
     0%   { opacity: 0; transform: translateY(4px); }
     100% { opacity: 1; transform: translateY(0); }
@@ -1069,6 +1093,18 @@ html.dev-tier-low .shadow-xl {
     /* Entrances */
     .anim-slide-in-right { animation: slide-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
     .anim-slide-out-right { animation: slide-out-right 180ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+    .anim-workspace-panel-in { animation: workspace-panel-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both; overflow: hidden; will-change: width, opacity; }
+    .anim-workspace-panel-out { animation: workspace-panel-out 220ms cubic-bezier(0.4, 0, 0.2, 1) both; overflow: hidden; will-change: width, opacity; }
+    .anim-workspace-sheet-in { animation: workspace-sheet-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .anim-workspace-sheet-out { animation: workspace-sheet-out 200ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+    @media (prefers-reduced-motion: reduce) {
+      .anim-workspace-panel-in,
+      .anim-workspace-panel-out,
+      .anim-workspace-sheet-in,
+      .anim-workspace-sheet-out { animation: none; }
+      .anim-workspace-panel-in,
+      .anim-workspace-panel-out { overflow: visible; will-change: auto; }
+    }
     .anim-tab-panel { animation: tab-panel-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both; }
     .diff-row-virtual { content-visibility: auto; contain-intrinsic-size: auto 20px; }
     .streaming-caret { animation: streaming-caret 1s step-end infinite; }
@@ -1593,6 +1629,48 @@ html[data-reduce-motion="on"] *::after {
 /* The sidebar's own second tier of text, following the active theme. */
 .app-sidebar {
   --sb-muted: var(--color-text-secondary);
+}
+
+@keyframes sb-reveal-down {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.anim-reveal-down {
+  animation: sb-reveal-down 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.sb-icon-button,
+.sb-subtle-button,
+.sb-footer-action {
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 130ms ease;
+}
+.sb-icon-button:active {
+  transform: scale(0.92);
+}
+.sb-subtle-button:active,
+.sb-footer-action:active {
+  transform: scale(0.985);
+}
+.sb-primary-action {
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sb-primary-action:hover {
+  background-color: var(--color-brand-hover);
+}
+.sb-primary-action:active {
+  transform: scale(0.985);
+}
+@media (prefers-reduced-motion: reduce) {
+  .anim-reveal-down { animation: none; }
+  .sb-icon-button:active,
+  .sb-subtle-button:active,
+  .sb-footer-action:active,
+  .sb-primary-action:active { transform: none; }
 }
 
 /* ============================================================

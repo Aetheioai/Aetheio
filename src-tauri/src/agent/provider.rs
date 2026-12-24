@@ -374,6 +374,23 @@ fn ensure_message_cache_breakpoints_inner(
     }
 }
 
+fn apply_reasoning_off(payload: &mut Map<String, Value>, route: &ByokRoute, endpoint: &str) {
+    let ep_lower = endpoint.to_lowercase();
+    let schema = schema_for_route(route);
+    if schema == ByokSchema::Anthropic {
+        payload.insert("thinking".to_string(), json!({ "type": "disabled" }));
+    } else if route.provider == "openrouter" || ep_lower.contains("openrouter.ai") {
+        payload.insert("reasoning".to_string(), json!({ "enabled": false }));
+    } else if route.provider == "deepseek" || ep_lower.contains("deepseek.com") {
+        payload.insert("thinking".to_string(), json!({ "type": "disabled" }));
+    } else {
+        payload.insert(
+            "reasoning_effort".to_string(),
+            Value::String("none".to_string()),
+        );
+    }
+}
+
 pub fn sanitize_payload(
     payload: &mut Map<String, Value>,
     route: &ByokRoute,
@@ -1515,6 +1532,7 @@ async fn stream_once(
     let max_tokens = max_output_tokens(route);
 
     let mut include_stream_options = true;
+    let mut send_reasoning_off = true;
     let response = loop {
         let mut payload = if schema == ByokSchema::Anthropic {
             build_anthropic_payload(route, system_prompt, messages, tools, reasoning, max_tokens)
@@ -1529,6 +1547,12 @@ async fn stream_once(
                 include_stream_options,
             )
         };
+        if matches!(reasoning, ReasoningLevel::Off)
+            && send_reasoning_off
+            && route.supports_reasoning.unwrap_or(false)
+        {
+            apply_reasoning_off(&mut payload, route, &endpoint);
+        }
         sanitize_payload(&mut payload, route, &endpoint, session_id, enable_cache);
 
         let headers = build_headers(route, &endpoint, session_id, enable_cache);
@@ -1577,6 +1601,17 @@ async fn stream_once(
                 && body_text.to_lowercase().contains("stream_options")
             {
                 include_stream_options = false;
+                continue;
+            }
+            if status == 400
+                && matches!(reasoning, ReasoningLevel::Off)
+                && send_reasoning_off
+                && {
+                    let lower = body_text.to_lowercase();
+                    lower.contains("reasoning") || lower.contains("thinking")
+                }
+            {
+                send_reasoning_off = false;
                 continue;
             }
             return Err(ProviderError {
@@ -1903,6 +1938,55 @@ mod tests {
         let user_content = &payload["messages"][1]["content"];
         assert!(user_content.is_array());
         assert!(user_content[0].get("cache_control").is_some());
+    }
+
+    #[test]
+    fn apply_reasoning_off_matches_provider_wire_format() {
+        let make_route = |provider: &str, schema: ByokSchema| ByokRoute {
+            provider: provider.to_string(),
+            api_key: "sk-test".to_string(),
+            model: "test-model".to_string(),
+            open_router_tag: None,
+            chat_endpoint: None,
+            schema: Some(schema),
+            custom_headers: None,
+            supports_reasoning: Some(true),
+            supports_images: Some(false),
+            context_window: Some(128_000),
+            fallback_routes: vec![],
+        };
+
+        let mut or_payload = Map::new();
+        apply_reasoning_off(
+            &mut or_payload,
+            &make_route("openrouter", ByokSchema::Openai),
+            "https://openrouter.ai/api/v1/chat/completions",
+        );
+        assert_eq!(or_payload.get("reasoning"), Some(&json!({ "enabled": false })));
+
+        let mut ds_payload = Map::new();
+        apply_reasoning_off(
+            &mut ds_payload,
+            &make_route("deepseek", ByokSchema::Openai),
+            "https://api.deepseek.com/chat/completions",
+        );
+        assert_eq!(ds_payload.get("thinking"), Some(&json!({ "type": "disabled" })));
+
+        let mut oa_payload = Map::new();
+        apply_reasoning_off(
+            &mut oa_payload,
+            &make_route("openai", ByokSchema::Openai),
+            "https://api.openai.com/v1/chat/completions",
+        );
+        assert_eq!(oa_payload.get("reasoning_effort"), Some(&json!("none")));
+
+        let mut an_payload = Map::new();
+        apply_reasoning_off(
+            &mut an_payload,
+            &make_route("anthropic", ByokSchema::Anthropic),
+            "https://api.anthropic.com/v1/messages",
+        );
+        assert_eq!(an_payload.get("thinking"), Some(&json!({ "type": "disabled" })));
     }
 
     #[test]

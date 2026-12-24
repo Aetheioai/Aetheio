@@ -130,6 +130,15 @@ impl TurnCoordinator {
         guard.steering.remove(key).unwrap_or_default()
     }
 
+    pub async fn has_steer(&self, session_id: &str) -> bool {
+        let key = session_id.trim();
+        let guard = self.state.lock().await;
+        guard
+            .steering
+            .get(key)
+            .is_some_and(|items| !items.is_empty())
+    }
+
     pub async fn abort_session(&self, session_id: &str) -> bool {
         let key = session_id.trim();
         let guard = self.state.lock().await;
@@ -950,6 +959,34 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             if cancel.is_cancelled() {
                 return Err("The agent run was stopped.".to_string());
             }
+            // Steered prompts join the transcript before the next API request,
+            // so the model sees them on this pass without waiting for the turn
+            // to finish.
+            for steer_text in coordinator.drain_steer(&input.session_id).await {
+                let notice_text = format!("Steered: {steer_text}");
+                let steer_msg = AgentMessage {
+                    role: "user".to_string(),
+                    content: vec![ContentPart::Text { text: steer_text }],
+                    tool_call_id: None,
+                    tool_name: None,
+                    is_error: false,
+                    stop_reason: None,
+                    usage: None,
+                };
+                with_storage(&storage, move |store| {
+                    store.append_entry("aetheio.steer", &steer_msg)?;
+                    Ok(())
+                })
+                .await?;
+                emit_chunk(
+                    app,
+                    turn_id,
+                    &input.session_id,
+                    PiTurnChunk::Notice {
+                        content: notice_text,
+                    },
+                );
+            }
             let is_subsequent_pass = *step > 0;
             *step += 1;
 
@@ -1217,6 +1254,9 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
             *final_assistant = Some(assistant_msg);
 
             if tool_calls.is_empty() {
+                if coordinator.has_steer(&input.session_id).await {
+                    continue;
+                }
                 break;
             }
 
@@ -1622,35 +1662,6 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                 })
                 .await?;
             }
-
-            let steer_items = coordinator.drain_steer(&input.session_id).await;
-            if !steer_items.is_empty() {
-                for steer_text in steer_items {
-                    let notice_text = format!("Steer applied: {steer_text}");
-                    let steer_msg = AgentMessage {
-                        role: "user".to_string(),
-                        content: vec![ContentPart::Text { text: steer_text }],
-                        tool_call_id: None,
-                        tool_name: None,
-                        is_error: false,
-                        stop_reason: None,
-                        usage: None,
-                    };
-                    with_storage(&storage, move |store| {
-                        store.append_entry("aetheio.steer", &steer_msg)?;
-                        Ok(())
-                    })
-                    .await?;
-                    emit_chunk(
-                        app,
-                        turn_id,
-                        &input.session_id,
-                        PiTurnChunk::Notice {
-                            content: notice_text,
-                        },
-                    );
-                }
-            }
         }
         Ok(())
     };
@@ -2038,6 +2049,7 @@ mod tests {
             .register_pending("sess-steer", "t1", cancel.clone())
             .await;
         assert!(coord.enqueue_steer("sess-steer", "  first  ".to_string()).await);
+        assert!(coord.has_steer("sess-steer").await);
         assert!(!coord.enqueue_steer("sess-steer", "   ".to_string()).await);
 
         let lease = coord
@@ -2049,6 +2061,7 @@ mod tests {
 
         let drained = coord.drain_steer("sess-steer").await;
         assert_eq!(drained, vec!["first".to_string(), "second".to_string()]);
+        assert!(!coord.has_steer("sess-steer").await);
         assert!(coord.drain_steer("sess-steer").await.is_empty());
 
         assert!(coord.enqueue_steer("sess-steer", "stale".to_string()).await);

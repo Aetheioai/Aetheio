@@ -8,7 +8,8 @@ export type OverviewTabKind =
   | 'file'
   | 'terminal'
   | 'artifact'
-  | 'preview';
+  | 'preview'
+  | 'subagent';
 
 export interface InlineArtifactPayload {
   id: string;
@@ -33,6 +34,8 @@ export interface OverviewTab {
   artifact?: InlineArtifactPayload;
   /** Localhost URL for `preview` tabs. */
   previewUrl?: string;
+  /** Sub-agent identity for `subagent` tabs. */
+  subAgent?: { batchId: string; id: string };
 }
 
 export interface SessionTabsState {
@@ -64,6 +67,8 @@ interface OverviewTabsStore {
   openArtifactTab: (sessionId: string, artifact: InlineArtifactPayload) => void;
   openPreviewTab: (sessionId: string, url: string, title?: string) => void;
   openTerminalTab: (sessionId: string, processId?: string, title?: string) => void;
+  bindTerminalProcess: (sessionId: string, tabId: string, processId: string) => void;
+  openSubAgentTab: (sessionId: string, payload: { batchId: string; id: string; title: string }) => void;
   closeTab: (sessionId: string, tabId: string) => void;
   closeOtherTabs: (sessionId: string, keepTabId: string) => void;
   closeAllTabs: (sessionId: string) => void;
@@ -227,6 +232,45 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
             kind: 'terminal',
             title: label,
             processId,
+          }),
+        },
+      };
+    });
+  },
+
+  bindTerminalProcess: (sessionId, tabId, processId) => {
+    set((store) => {
+      const current = store.bySession[sessionId];
+      if (!current) return store;
+      const index = current.tabs.findIndex((t) => t.id === tabId && t.kind === 'terminal');
+      if (index === -1 || current.tabs[index].processId === processId) return store;
+      const tabs = [...current.tabs];
+      tabs[index] = { ...tabs[index], processId };
+      return {
+        bySession: {
+          ...store.bySession,
+          [sessionId]: { ...current, tabs },
+        },
+      };
+    });
+  },
+
+  openSubAgentTab: (sessionId, payload) => {
+    const batchId = payload.batchId.trim();
+    const agentId = payload.id.trim();
+    if (!batchId || !agentId) return;
+    const id = `subagent:${batchId}:${agentId}`;
+    const label = payload.title.trim() || 'Sub-agent';
+    set((store) => {
+      const current = store.bySession[sessionId] ?? createDefaultSessionTabs();
+      return {
+        bySession: {
+          ...store.bySession,
+          [sessionId]: upsertAndActivate(current, {
+            id,
+            kind: 'subagent',
+            title: label,
+            subAgent: { batchId, id: agentId },
           }),
         },
       };

@@ -5,7 +5,6 @@ import {
   Copy,
   CornerDownLeft,
   ExternalLink,
-  Plus,
   RefreshCw,
   RotateCw,
   Square,
@@ -69,6 +68,7 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
   const outputRef = useRef<HTMLPreElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const autoSpawnedRef = useRef(false);
+  const spawnInFlightRef = useRef(false);
   const isNearBottomRef = useRef(true);
   const lastOutputLengthRef = useRef(0);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -95,6 +95,9 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
   }, [processes, selectedId]);
 
   const isRunning = activeProcess?.status === 'running';
+  const hasRunningShell = processes.some(
+    (p) => p.status === 'running' && p.processId.startsWith('term_')
+  );
   const isErrorExit =
     Boolean(activeProcess) &&
     activeProcess!.status !== 'running' &&
@@ -123,6 +126,8 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
       setError('Interactive terminal is only available in the desktop app.');
       return;
     }
+    if (spawnInFlightRef.current) return;
+    spawnInFlightRef.current = true;
     setSpawning(true);
     setError(null);
     try {
@@ -145,17 +150,22 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     } catch {
       setError('Unable to start terminal session.');
     } finally {
+      spawnInFlightRef.current = false;
       setSpawning(false);
     }
   }, [sessionId, onSelectProcess, scrollToBottom]);
 
   useEffect(() => {
     if (!processesLoaded || autoSpawnedRef.current || !hasNativeTerminal) return;
+    // Decide once per mount: an exited shell must not respawn itself.
+    autoSpawnedRef.current = true;
     const hasRunningTerminal = processes.some(
       (p) => p.status === 'running' && p.processId.startsWith('term_')
     );
-    if (!initialProcessId && !hasRunningTerminal) {
-      autoSpawnedRef.current = true;
+    const boundProcessExists =
+      Boolean(initialProcessId) && processes.some((p) => p.processId === initialProcessId);
+    const isTerminalTab = !initialProcessId || initialProcessId.startsWith('term_');
+    if (isTerminalTab && !hasRunningTerminal && !boundProcessExists) {
       void spawnTerminal();
     }
   }, [initialProcessId, processes, processesLoaded, hasNativeTerminal, spawnTerminal]);
@@ -521,7 +531,7 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
           >
             <RefreshCw size={11.5} strokeWidth={1.8} className={refreshing ? 'animate-spin' : ''} />
           </button>
-          {isRunning ? (
+          {isRunning && (
             <button
               type="button"
               onClick={() => void handleStop()}
@@ -531,30 +541,17 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
             >
               <Square size={10.5} strokeWidth={2} />
             </button>
-          ) : (
-            hasNativeTerminal && (
-              <button
-                type="button"
-                onClick={() => void spawnTerminal()}
-                disabled={spawning}
-                title="Start new terminal"
-                aria-label="Start new terminal"
-                className="w-6 h-6 rounded flex items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-40 cursor-pointer transition-colors"
-              >
-                <RotateCw size={11.5} strokeWidth={1.8} className={spawning ? 'animate-spin' : ''} />
-              </button>
-            )
           )}
-          {hasNativeTerminal && (
+          {!hasRunningShell && hasNativeTerminal && (
             <button
               type="button"
               onClick={() => void spawnTerminal()}
               disabled={spawning}
-              title="New terminal session"
-              aria-label="New terminal session"
+              title="Start terminal"
+              aria-label="Start terminal"
               className="w-6 h-6 rounded flex items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-40 cursor-pointer transition-colors"
             >
-              <Plus size={13} strokeWidth={1.8} />
+              <RotateCw size={11.5} strokeWidth={1.8} className={spawning ? 'animate-spin' : ''} />
             </button>
           )}
         </div>

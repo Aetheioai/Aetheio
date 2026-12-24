@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, memo, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Paperclip, X, StopCircle, Search, ChevronDown, Plus, Image as ImageIcon, FileText, ArrowUp, Quote, Layers, Clock, Folder, Check,
+  Paperclip, X, StopCircle, Search, ChevronDown, Plus, Image as ImageIcon, FileText, ArrowUp, Quote, Layers, Folder, Check,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useChatStore } from '../../store/useChatStore';
@@ -202,41 +202,7 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
     if (!isLoading) setSteerSent(false);
   }, [isLoading]);
 
-  const effectivePlaceholder = isLoading
-    ? isTauriRuntime()
-      ? 'Guide this reply or queue a follow-up…'
-      : 'Reply in progress. Your message will be queued.'
-    : placeholder;
-
-  const submitDuringTurn = useCallback(async () => {
-    const trimmed = input.trim();
-    if (
-      isLoading &&
-      activeChatId &&
-      trimmed &&
-      attachmentCount === 0 &&
-      pendingQuotes.length === 0 &&
-      isTauriRuntime()
-    ) {
-      const steered = await steerTauriAgent(activeChatId, trimmed);
-      if (steered) {
-        setInput('');
-        setSteerSent(true);
-        if (steerTimerRef.current !== null) window.clearTimeout(steerTimerRef.current);
-        steerTimerRef.current = window.setTimeout(() => {
-          setSteerSent(false);
-          steerTimerRef.current = null;
-        }, 3000);
-        requestAnimationFrame(() => {
-          if (document.activeElement !== textareaRef.current) {
-            textareaRef.current?.focus();
-          }
-        });
-        return;
-      }
-    }
-    handleSend();
-  }, [isLoading, activeChatId, input, attachmentCount, pendingQuotes.length, setInput, handleSend, textareaRef]);
+  const effectivePlaceholder = isLoading ? 'Queue a follow-up…' : placeholder;
 
   // Derived layout mode - instant and zero-lag without secondary re-render
   const expanded = input.includes('\n') || input.length > 50;
@@ -419,6 +385,39 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
   const queuedMessages = useChatStore((s) =>
     activeChatId ? s.queuedMessages[activeChatId] ?? NO_QUEUED_MESSAGES : NO_QUEUED_MESSAGES
   );
+  const canSteer =
+    isLoading &&
+    canSend &&
+    isTauriRuntime() &&
+    Boolean(activeChatId) &&
+    input.trim().length > 0 &&
+    attachmentCount === 0 &&
+    pendingQuotes.length === 0;
+
+  const handleSteer = useCallback(async () => {
+    const trimmed = input.trim();
+    if (!isLoading || !activeChatId || !trimmed || attachmentCount > 0 || pendingQuotes.length > 0) {
+      return;
+    }
+    const steered = await steerTauriAgent(activeChatId, trimmed);
+    if (!steered) {
+      // The turn settled before the steer landed; queue instead of dropping it.
+      handleSend();
+      return;
+    }
+    setInput('');
+    setSteerSent(true);
+    if (steerTimerRef.current !== null) window.clearTimeout(steerTimerRef.current);
+    steerTimerRef.current = window.setTimeout(() => {
+      setSteerSent(false);
+      steerTimerRef.current = null;
+    }, 3000);
+    requestAnimationFrame(() => {
+      if (document.activeElement !== textareaRef.current) {
+        textareaRef.current?.focus();
+      }
+    });
+  }, [isLoading, activeChatId, input, attachmentCount, pendingQuotes.length, setInput, handleSend, textareaRef]);
 
   // ── @ project file mentions ───────────────────────────────────────────────────
   const mentionItems = useMemo(() => {
@@ -570,11 +569,7 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
       e.preventDefault();
 
       if (!isUploading && (input.trim() || attachmentCount > 0 || pendingQuotes.length > 0)) {
-        if (isLoading) {
-          void submitDuringTurn();
-        } else {
-          handleSend();
-        }
+        handleSend();
         // Return focus to the composer so users can keep typing immediately.
         // Guarded: only if focus was lost (it shouldn't be — Enter was pressed
         // IN the textarea), so we never fight an in-progress focus change.
@@ -779,47 +774,54 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
           <div
             role="status"
             aria-live="polite"
-            className="mb-1.5 inline-flex w-fit items-center gap-1.5 rounded-full border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-secondary)]"
+            className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] text-[var(--color-text-tertiary)]"
           >
             <Check size={11} strokeWidth={2.5} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span>Sent to running turn</span>
+            <span>Steered into this reply</span>
           </div>
         )}
 
         {queuedMessages.length > 0 && (
-          <div className="mb-1.5 flex flex-col gap-1" role="list" aria-label="Queued messages">
-            {queuedMessages.map((queued) => (
-              <div
-                key={queued.id}
-                role="listitem"
-                className="flex items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-2.5 py-1.5"
-              >
-                <Clock size={12} strokeWidth={1.9} className="shrink-0 text-[var(--ui-muted)]" />
-                <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--color-text-secondary)]">
-                  {queued.text.trim() ||
-                    queued.file?.name ||
-                    `${(queued.additionalFiles?.length ?? 0)} attachment${
-                      (queued.additionalFiles?.length ?? 0) === 1 ? '' : 's'
-                    }`}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Remove queued message"
-                  onClick={() =>
-                    activeChatId &&
-                    useChatStore.getState().removeQueuedMessage(activeChatId, queued.id)
-                  }
-                  className="-my-1 flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--ui-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
+          <div className="mb-2 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between px-1 text-[11px] text-[var(--ui-muted)]">
+              <span>Queued</span>
+              <span>Sends when this reply finishes</span>
+            </div>
+            <div
+              role="list"
+              aria-label="Queued messages"
+              className="flex flex-col overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/60"
+            >
+              {queuedMessages.map((queued, index) => (
+                <div
+                  key={queued.id}
+                  role="listitem"
+                  className={cn(
+                    'flex items-center gap-2 px-3 py-2',
+                    index > 0 && 'border-t border-[var(--color-border-subtle)]'
+                  )}
                 >
-                  <X size={11} strokeWidth={2.4} />
-                </button>
-              </div>
-            ))}
-            <p className="px-1 text-[10.5px] leading-snug text-[var(--ui-muted)]">
-              {queuedMessages.length === 1
-                ? 'Queued · sends after this reply'
-                : `${queuedMessages.length} queued · send in order after this reply`}
-            </p>
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--color-text-secondary)]">
+                    {queued.text.trim() ||
+                      queued.file?.name ||
+                      `${(queued.additionalFiles?.length ?? 0)} attachment${
+                        (queued.additionalFiles?.length ?? 0) === 1 ? '' : 's'
+                      }`}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove queued message"
+                    onClick={() =>
+                      activeChatId &&
+                      useChatStore.getState().removeQueuedMessage(activeChatId, queued.id)
+                    }
+                    className="-my-1.5 -mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--ui-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                  >
+                    <X size={12} strokeWidth={2.2} />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -1093,15 +1095,39 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
               )}
               {isLoading ? (
                 <div className="flex items-center gap-1.5">
-                  {canSend && (
+                  {isTauriRuntime() && (
                     <button
                       type="button"
-                      aria-label={isTauriRuntime() ? 'Send to running turn' : 'Queue message'}
-                      title={isTauriRuntime() ? 'Send to running turn' : 'Queue message, sends after this reply'}
+                      aria-label="Steer the running reply"
+                      title={
+                        canSteer
+                          ? 'Send this into the running reply at its next step'
+                          : 'Steer needs plain text without attachments'
+                      }
+                      disabled={!canSteer}
                       onPointerDown={(e) => {
                         if (e.pointerType !== 'mouse') e.preventDefault();
                       }}
-                      onClick={() => void submitDuringTurn()}
+                      onClick={() => void handleSteer()}
+                      className={cn(
+                        'h-9 shrink-0 rounded-full px-3 text-[12px] font-medium transition-colors sm:h-7',
+                        canSteer
+                          ? 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] hover:bg-[var(--color-border)] cursor-pointer'
+                          : 'text-[var(--ui-muted)] opacity-50 cursor-not-allowed'
+                      )}
+                    >
+                      Steer
+                    </button>
+                  )}
+                  {canSend && (
+                    <button
+                      type="button"
+                      aria-label="Queue message"
+                      title="Queue this message — sends when the reply finishes"
+                      onPointerDown={(e) => {
+                        if (e.pointerType !== 'mouse') e.preventDefault();
+                      }}
+                      onClick={() => handleSend()}
                       className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] hover:bg-[var(--color-border)] cursor-pointer sm:size-7"
                     >
                       <ArrowUp size={14} strokeWidth={2.4} />

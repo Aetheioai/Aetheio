@@ -49,6 +49,22 @@ describe('useOverviewTabsStore', () => {
     expect(useOverviewTabsStore.getState().getSessionState('s2').activeTabId).toBe('terminal:main');
   });
 
+  it('binds a spawned shell to the terminal tab without creating a new tab', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openTerminalTab('s1');
+    store.bindTerminalProcess('s1', 'terminal:main', 'term_abc123');
+
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.tabs.filter((t) => t.kind === 'terminal')).toHaveLength(1);
+    expect(state.tabs.find((t) => t.id === 'terminal:main')?.processId).toBe('term_abc123');
+
+    store.bindTerminalProcess('s1', 'overview', 'term_other');
+    expect(
+      useOverviewTabsStore.getState().getSessionState('s1').tabs.find((t) => t.id === 'overview')
+        ?.processId
+    ).toBeUndefined();
+  });
+
   it('opens and deduplicates inline artifact and live preview tabs', () => {
     const store = useOverviewTabsStore.getState();
     store.openArtifactTab('s1', {
@@ -70,5 +86,18 @@ describe('useOverviewTabsStore', () => {
     expect(state.tabs.filter((t) => t.kind === 'artifact')).toHaveLength(1);
     expect(state.tabs.find((t) => t.kind === 'artifact')?.title).toBe('Black Hole v2');
     expect(state.tabs.filter((t) => t.kind === 'preview')).toHaveLength(1);
+  });
+
+  it('opens and deduplicates sub-agent tabs by batch and id', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openSubAgentTab('s1', { batchId: 'b1', id: 'a1', title: 'Builder' });
+    store.openSubAgentTab('s1', { batchId: 'b1', id: 'a2', title: 'Reviewer' });
+    store.openSubAgentTab('s1', { batchId: 'b1', id: 'a1', title: 'Builder v2' });
+
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.activeTabId).toBe('subagent:b1:a1');
+    const subTabs = state.tabs.filter((t) => t.kind === 'subagent');
+    expect(subTabs).toHaveLength(2);
+    expect(subTabs.find((t) => t.id === 'subagent:b1:a1')?.title).toBe('Builder v2');
   });
 });

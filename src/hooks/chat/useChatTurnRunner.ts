@@ -31,6 +31,7 @@ import type { AnyProviderId } from '../../config/byokProviders';
 import { buildTurnPromptSuffix } from '../../services/systemInstructions';
 import { useLocalFolderStore } from '../../services/native/localFolders';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useSubAgentTraceStore } from '../../store/useSubAgentTraceStore';
 import { isWorkspaceToolName } from '../../services/workspace/types';
 import { recoverEmptyReply } from '../../services/agent/replyPolicy';
 import { runAgentTurn } from '../../services/chat-engine/runTurn';
@@ -94,7 +95,6 @@ interface ChatTurnRunnerContext {
   optimisticMessagesBySessionRef: React.MutableRefObject<Map<string, ChatMessage[]>>;
   onSelectSessionRef: React.MutableRefObject<((sessionId: string) => void) | undefined>;
   currentNavViewRef: React.MutableRefObject<string | undefined>;
-  lastMessageSentAtRef: React.MutableRefObject<number>;
   upsertOptimisticMessage: (message: ChatMessage, sessionId: string | null, immediate?: boolean) => void;
   persistMessageBestEffort: (
     sessionId: string,
@@ -113,6 +113,10 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
   // callback referring to itself before it is defined.
   const queuedSendRef = React.useRef<((message: ChatMessage, sessionId: string) => void) | null>(null);
   const queuedTimersRef = React.useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  // Sessions whose next queued message is already dequeued and about to send.
+  // A new send in that window must join the queue tail instead of starting a
+  // turn ahead of it.
+  const pendingQueuedSessionsRef = React.useRef<Set<string>>(new Set());
 
   React.useEffect(() => {
     return () => {
@@ -121,6 +125,29 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       }
       queuedTimersRef.current.clear();
     };
+  }, []);
+
+  // Hands the next queued message to the runner after a turn settles. Dequeues
+  // synchronously so a fast second send can never pick the same entry twice.
+  const resumeQueuedMessage = useCallback((sessionId: string) => {
+    if (pendingQueuedSessionsRef.current.has(sessionId)) return;
+    const nextQueued = useChatStore.getState().dequeueQueuedMessage(sessionId);
+    if (!nextQueued) return;
+    pendingQueuedSessionsRef.current.add(sessionId);
+    const timer = setTimeout(() => {
+      queuedTimersRef.current.delete(timer);
+      pendingQueuedSessionsRef.current.delete(sessionId);
+      queuedSendRef.current?.(nextQueued, sessionId);
+    }, 0);
+    queuedTimersRef.current.add(timer);
+  }, []);
+
+  const cancelQueuedSends = useCallback(() => {
+    for (const timer of queuedTimersRef.current) {
+      clearTimeout(timer);
+    }
+    queuedTimersRef.current.clear();
+    pendingQueuedSessionsRef.current.clear();
   }, []);
   const {
     activeChatId,
@@ -142,7 +169,6 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
     optimisticMessagesBySessionRef,
     onSelectSessionRef,
     currentNavViewRef,
-    lastMessageSentAtRef,
     upsertOptimisticMessage,
     persistMessageBestEffort,
     buildSystemContext,
@@ -387,6 +413,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       const persistAbortedPartial = async () => {
         const cleanedTools = finalizeToolCalls(sanitizeToolCallsOnAbort(placeholder.toolCalls));
         const cleanedSubAgents = finalizeSubAgentRuns(placeholder.subAgents, 'cancelled');
+        useSubAgentTraceStore.getState().settleSession(sessionId, 'cancelled');
         const abortText = placeholder.text || placeholder.liveNote || '';
         if (
           (abortText ||
@@ -549,11 +576,40 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
               },
               chunkTime
             );
+            const updatedAgent = placeholder.subAgents.find(
+              (a) => a.batchId === batchId && a.id === id
+            );
+            if (updatedAgent) {
+              useSubAgentTraceStore.getState().setMeta(
+                sessionId,
+                updatedAgent,
+                chunk.provider || chunk.model || chunk.reasoning
+                  ? {
+                      provider: chunk.provider,
+                      model: chunk.model,
+                      openRouterTag: chunk.openRouterTag,
+                      reasoning: chunk.reasoning,
+                    }
+                  : undefined
+              );
+            }
             lastUIUpdate = chunkTime;
             upsertOptimisticMessage(buildOptimisticSnapshot(), sessionId);
             if (!priorAgent || priorAgent.status !== status) {
               checkpointStream(true);
             }
+          } else if (chunk.type === 'sub_agent_event' && chunk.event) {
+            publishTurnStatus(sessionId, 'streaming');
+            clearTrailingTimer();
+            useSubAgentTraceStore
+              .getState()
+              .applyEvent(
+                sessionId,
+                chunk.batchId ?? 'default',
+                chunk.id ?? 'agent-1',
+                chunk.event,
+                chunkTime
+              );
           } else if (chunk.type === 'tool') {
             publishTurnStatus(sessionId, 'streaming');
             clearTrailingTimer();
@@ -714,6 +770,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
           streamCheckpointAt: Date.now(),
         };
         upsertOptimisticMessage(finalAssistantMessage, sessionId);
+        useSubAgentTraceStore.getState().settleSession(sessionId, 'cancelled');
         // Let any in-flight checkpoint land first, so the finished answer is
         // the last write for this row.
         await flushCheckpoints();
@@ -783,6 +840,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
             subAgents: finalizeSubAgentRuns(placeholder.subAgents, 'failed'),
             streamCheckpointAt: Date.now(),
           };
+          useSubAgentTraceStore.getState().settleSession(sessionId, 'failed');
           upsertOptimisticMessage(errorAssistantMessage, sessionId);
           await flushCheckpoints();
           await persistMessageBestEffort(sessionId, errorAssistantMessage);
@@ -812,29 +870,18 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
         return;
       }
 
-      // A new message while this chat is still answering would abort the open
-      // turn. Queue it instead; the turn's finally starts it once the reply
-      // settles. Checked before the throttle so fast queued sends are not lost.
+      // A message sent while this chat is still answering is queued and sent
+      // automatically once the whole turn settles.
       const queuedSessionId = sessionIdOverride !== undefined ? sessionIdOverride : activeChatId;
-      if (queuedSessionId && useChatStore.getState().generatingSessionIds[queuedSessionId]) {
+      if (
+        queuedSessionId &&
+        (useChatStore.getState().generatingSessionIds[queuedSessionId] ||
+          generationControllersRef.current.has(queuedSessionId) ||
+          pendingQueuedSessionsRef.current.has(queuedSessionId))
+      ) {
         useChatStore.getState().enqueueQueuedMessage(queuedSessionId, msg);
         return;
       }
-
-      const now = Date.now();
-      if (now - lastMessageSentAtRef.current < 250) {
-        // The composer has already cleared, so returning here loses the
-        // message: a queued message dequeued right after its turn settles can
-        // land inside this window. A live turn takes it back on the queue;
-        // otherwise there is nothing to dequeue it, so it goes out now.
-        const busySessionId =
-          sessionIdOverride !== undefined ? sessionIdOverride : activeChatIdRef.current;
-        if (busySessionId && useChatStore.getState().generatingSessionIds[busySessionId]) {
-          useChatStore.getState().enqueueQueuedMessage(busySessionId, msg);
-          return;
-        }
-      }
-      lastMessageSentAtRef.current = now;
 
       const targetModel = msg.model || getActiveByok()?.model || undefined;
 
@@ -1138,14 +1185,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
           if (generationControllersRef.current.get(currentSessionId) === controller) {
             generationControllersRef.current.delete(currentSessionId);
             useChatStore.getState().setSessionGenerating(currentSessionId, false);
-            const nextQueued = useChatStore.getState().dequeueQueuedMessage(currentSessionId);
-            if (nextQueued) {
-              const timer = setTimeout(() => {
-                queuedTimersRef.current.delete(timer);
-                queuedSendRef.current?.(nextQueued, currentSessionId);
-              }, 0);
-              queuedTimersRef.current.add(timer);
-            }
+            resumeQueuedMessage(currentSessionId);
           }
         }
       }
@@ -1163,6 +1203,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       setOptimisticMessages,
       upsertOptimisticMessage,
       persistMessageBestEffort,
+      resumeQueuedMessage,
     ]
   )
 
@@ -1382,14 +1423,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
         if (generationControllersRef.current.get(targetSessionId) === controller) {
           generationControllersRef.current.delete(targetSessionId);
           useChatStore.getState().setSessionGenerating(targetSessionId, false);
-          const nextQueued = useChatStore.getState().dequeueQueuedMessage(targetSessionId);
-          if (nextQueued) {
-            const timer = setTimeout(() => {
-              queuedTimersRef.current.delete(timer);
-              queuedSendRef.current?.(nextQueued, targetSessionId);
-            }, 0);
-            queuedTimersRef.current.add(timer);
-          }
+          resumeQueuedMessage(targetSessionId);
         }
       }
     },
@@ -1405,8 +1439,9 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       persistMessageBestEffort,
       buildSystemContext,
       executeTurn,
+      resumeQueuedMessage,
     ]
   )
 
-  return { executeTurn, handleSendMessage, handleRetry };
+  return { executeTurn, handleSendMessage, handleRetry, resumeQueuedMessage, cancelQueuedSends };
 }
