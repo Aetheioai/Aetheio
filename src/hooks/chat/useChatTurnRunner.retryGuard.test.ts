@@ -99,6 +99,37 @@ describe('handleRetry during a live turn', () => {
     // Nothing deleted, no controller claimed for the chat.
     expect(setMessages).not.toHaveBeenCalled();
   });
+
+  it('refuses to start while a controller is still registered or a queued send is pending drain', async () => {
+    const { runner, setMessages, showToast, generationControllersRef } = renderRunner();
+    generationControllersRef.current.set('chat-a', new AbortController());
+
+    await runner.handleRetry('ai-1');
+    expect(setMessages).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(
+      'Stop the current reply before retrying this message.',
+      'warning'
+    );
+
+    generationControllersRef.current.clear();
+    showToast.mockClear();
+    useChatStore.getState().enqueueQueuedMessage('chat-a', {
+      ...userMessage,
+      id: 'queued-retry-guard',
+      text: 'queued next',
+    });
+    runner.resumeQueuedMessage('chat-a');
+    try {
+      await runner.handleRetry('ai-1');
+      expect(setMessages).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith(
+        'Stop the current reply before retrying this message.',
+        'warning'
+      );
+    } finally {
+      runner.cancelQueuedSends('chat-a');
+    }
+  });
 });
 
 describe('handleSendMessage while generating', () => {
@@ -125,6 +156,28 @@ describe('handleSendMessage while generating', () => {
     await runner.handleSendMessage(followUp);
 
     expect(useChatStore.getState().queuedMessages['chat-a']?.map((m) => m.id)).toEqual(['queued-2']);
+  });
+
+  it('ignores empty whitespace messages and deduplicates repeated message ids', async () => {
+    const { runner } = renderRunner();
+    useChatStore.getState().setSessionGenerating('chat-a', true);
+
+    await runner.handleSendMessage({ ...userMessage, id: 'empty-1', text: '   \n\t ' });
+    expect(useChatStore.getState().queuedMessages['chat-a']).toBeUndefined();
+
+    const first = { ...userMessage, id: 'dup-1', text: 'first' };
+    const second = { ...userMessage, id: 'dup-2', text: 'second' };
+    await runner.handleSendMessage(first);
+    await runner.handleSendMessage(first);
+    await runner.handleSendMessage(second);
+
+    expect(useChatStore.getState().queuedMessages['chat-a']?.map((m) => m.id)).toEqual([
+      'dup-1',
+      'dup-2',
+    ]);
+    expect(useChatStore.getState().dequeueQueuedMessage('chat-a')?.id).toBe('dup-1');
+    expect(useChatStore.getState().dequeueQueuedMessage('chat-a')?.id).toBe('dup-2');
+    expect(useChatStore.getState().dequeueQueuedMessage('chat-a')).toBeUndefined();
   });
 });
 

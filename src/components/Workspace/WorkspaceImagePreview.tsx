@@ -16,9 +16,10 @@ const CHECKERBOARD_STYLE: React.CSSProperties = {
   backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0',
 };
 
-export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string }> = ({
+export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string; version?: number }> = ({
   sessionId,
   path,
+  version = 0,
 }) => {
   const [url, setUrl] = useState<string | null>(null);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
@@ -30,6 +31,11 @@ export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string }
   const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
+    setZoomMode('fit');
+    setScale(1);
+  }, [sessionId, path]);
+
+  useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
     setUrl(null);
@@ -37,8 +43,6 @@ export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string }
     setBytes(null);
     setError(null);
     setBrokenImage(false);
-    setZoomMode('fit');
-    setScale(1);
 
     void (async () => {
       try {
@@ -59,7 +63,7 @@ export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string }
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [sessionId, path, retryKey]);
+  }, [sessionId, path, version, retryKey]);
 
   const handleZoomIn = useCallback(() => {
     const current = zoomMode === 'fit' ? 1 : scale;
@@ -118,8 +122,9 @@ export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string }
     );
   }
 
+  const hasNaturalSize = Boolean(dimensions && dimensions.width > 0 && dimensions.height > 0);
   const imageStyle: React.CSSProperties | undefined =
-    zoomMode === 'scale' && dimensions
+    zoomMode === 'scale' && hasNaturalSize && dimensions
       ? {
           width: Math.max(1, Math.round(dimensions.width * scale)),
           height: Math.max(1, Math.round(dimensions.height * scale)),
@@ -143,17 +148,16 @@ export const WorkspaceImagePreview: React.FC<{ sessionId: string; path: string }
         >
           <img
             src={url}
-            alt={path.split('/').pop() ?? path}
+            alt={path.split(/[\\/]/).pop() ?? path}
             draggable={false}
             style={imageStyle}
             onDoubleClick={handleToggleFit}
             onError={() => setBrokenImage(true)}
-            onLoad={(event) =>
-              setDimensions({
-                width: event.currentTarget.naturalWidth,
-                height: event.currentTarget.naturalHeight,
-              })
-            }
+            onLoad={(event) => {
+              const width = event.currentTarget.naturalWidth;
+              const height = event.currentTarget.naturalHeight;
+              setDimensions(width > 0 && height > 0 ? { width, height } : null);
+            }}
             className={cn(
               'block select-none',
               zoomMode === 'fit' ? 'max-w-full max-h-[70vh] object-contain' : 'object-contain',

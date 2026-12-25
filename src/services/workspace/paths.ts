@@ -13,7 +13,8 @@ export class WorkspacePathError extends Error {
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
-const EXTERNAL_OR_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const LEADING_SLASH_DRIVE_RE = /^\/+[a-zA-Z]:/;
+const EXTERNAL_OR_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|\\\\)/i;
 const UNSAFE_SESSION_CHARS_RE = /[^a-zA-Z0-9._-]/g;
 
 /**
@@ -30,11 +31,11 @@ export function normalizeWorkspacePath(
 
   let raw = input.trim();
   if (!raw) throw new WorkspacePathError('The file path is empty.');
-  if (WINDOWS_DRIVE_RE.test(raw) || raw.startsWith('\\\\') || raw.startsWith('//')) {
+  raw = raw.replaceAll('\\', '/');
+  if (WINDOWS_DRIVE_RE.test(raw) || LEADING_SLASH_DRIVE_RE.test(raw) || raw.startsWith('//')) {
     throw new WorkspacePathError('Absolute computer paths are not allowed. Use a path inside the workspace, e.g. "index.html".');
   }
 
-  raw = raw.replaceAll('\\', '/');
   const parts: string[] = [];
 
   for (const segment of raw.split('/')) {
@@ -49,7 +50,7 @@ export function normalizeWorkspacePath(
     if (CONTROL_CHARS.test(segment)) {
       throw new WorkspacePathError('The path contains control characters.');
     }
-    if (!options.allowInternal && segment.startsWith('.aetheio')) {
+    if (!options.allowInternal && segment.toLowerCase().startsWith('.aetheio')) {
       throw new WorkspacePathError(`The folder "${segment}" is reserved by the workspace.`);
     }
     parts.push(segment);
@@ -68,17 +69,17 @@ export function normalizeWorkspacePath(
 }
 
 export function isInternalWorkspacePath(path: string): boolean {
-  const first = path.split('/')[0] || '';
-  return first === WORKSPACE_TRASH_DIR || first.startsWith('.aetheio');
+  const first = (path.replaceAll('\\', '/').split('/')[0] || '').toLowerCase();
+  return first === WORKSPACE_TRASH_DIR.toLowerCase() || first.startsWith('.aetheio');
 }
 
 export function workspaceDirname(path: string): string {
-  const index = path.lastIndexOf('/');
+  const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   return index === -1 ? '' : path.slice(0, index);
 }
 
 export function workspaceBasename(path: string): string {
-  const index = path.lastIndexOf('/');
+  const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   return index === -1 ? path : path.slice(index + 1);
 }
 
@@ -105,9 +106,8 @@ export function resolveWorkspaceAsset(fromPath: string, specifier: string): stri
     // Keep the raw value when it is not valid percent-encoding.
   }
 
-  const combined = clean.startsWith('/')
-    ? clean
-    : `${workspaceDirname(fromPath)}/${clean}`;
+  const dir = workspaceDirname(fromPath);
+  const combined = clean.startsWith('/') ? clean : dir ? `${dir}/${clean}` : clean;
 
   try {
     return normalizeWorkspacePath(combined);

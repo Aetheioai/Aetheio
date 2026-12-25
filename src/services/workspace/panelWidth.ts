@@ -56,9 +56,9 @@ export function readStoredWorkspacePanelWidth(): number | null {
     const storage = typeof localStorage === 'undefined' ? null : localStorage;
     if (!storage) return null;
     const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw || !raw.trim()) return null;
     const value = Number(raw);
-    if (!Number.isFinite(value)) return null;
+    if (!Number.isFinite(value) || value <= 0) return null;
     return clampWorkspacePanelWidth(value);
   } catch {
     // Private mode / quota / disabled storage: the panel still works, it just

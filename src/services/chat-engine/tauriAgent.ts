@@ -4,6 +4,7 @@ import { clearAllTurnContextCaches, clearTurnContextCache, loadFrozenNativeEnv, 
 import { publishContextUsage } from '../../store/useContextUsageStore';
 import { useChatStore } from '../../store/useChatStore';
 import { usePermissionStore, type PermissionDecision } from '../../store/usePermissionStore';
+import { useSubAgentTraceStore } from '../../store/useSubAgentTraceStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { AgentFile, ChatMessage } from '../../types';
 import { seedCarriedContext, type CarriedContextManifest } from '../agent/carriedContext';
@@ -45,6 +46,7 @@ interface TurnDoneEvent {
 
 interface ContextUsageEvent {
   sessionId: string;
+  turnId?: string;
   mode: string;
   windowTokens: number;
   compacting: boolean;
@@ -98,6 +100,7 @@ interface SessionToolEntry {
 }
 
 const sessionToolEnv = new Map<string, SessionToolEntry[]>();
+const activeTurnIdBySession = new Map<string, string>();
 let listenersPromise: Promise<void> | null = null;
 
 function toRustCarriedContext(manifest?: CarriedContextManifest) {
@@ -308,59 +311,80 @@ export function ensureTauriAgentListeners(): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
   if (listenersPromise) return listenersPromise;
 
+  const registered: UnlistenFn[] = [];
+  const track = (p: Promise<UnlistenFn>) =>
+    p.then((fn) => {
+      registered.push(fn);
+      return fn;
+    });
+
   listenersPromise = Promise.all([
-    listen<ContextUsageEvent>('agent:context:usage', (event) => {
-      const p = event.payload;
-      publishContextUsage(p.sessionId, {
-        mode: 'agent',
-        windowTokens: p.windowTokens,
-        compacting: p.compacting,
-        ...(p.compactedAt != null ? { compactedAt: p.compactedAt } : {}),
-      });
-    }),
-    listen<PermissionRequestEvent>('agent:permission:request', (event) => {
-      const req = event.payload;
-      void usePermissionStore
-        .getState()
-        .requestApproval({
-          sessionId: req.sessionId,
-          toolName: req.toolName,
-          summary: req.summary,
-          detail: req.detail,
-          scopeKey: req.scopeKey,
-        })
-        .then((decision: PermissionDecision) =>
-          invoke('agent_permission_respond', { requestId: req.requestId, decision }).catch((err) => {
-            console.warn('[tauriAgent] agent_permission_respond failed:', err);
+    track(
+      listen<ContextUsageEvent>('agent:context:usage', (event) => {
+        const p = event.payload;
+        if (p.turnId && activeTurnIdBySession.get(p.sessionId) !== p.turnId) return;
+        publishContextUsage(p.sessionId, {
+          mode: 'agent',
+          windowTokens: p.windowTokens,
+          compacting: p.compacting,
+          ...(p.compactedAt != null
+            ? { compactedAt: p.compactedAt, ...(!p.compacting ? { usedTokens: 0 } : {}) }
+            : {}),
+        });
+      })
+    ),
+    track(
+      listen<PermissionRequestEvent>('agent:permission:request', (event) => {
+        const req = event.payload;
+        void usePermissionStore
+          .getState()
+          .requestApproval({
+            sessionId: req.sessionId,
+            toolName: req.toolName,
+            summary: req.summary,
+            detail: req.detail,
+            scopeKey: req.scopeKey,
           })
-        )
-        .catch(() =>
-          invoke('agent_permission_respond', { requestId: req.requestId, decision: 'deny' }).catch(
-            (err) => {
-              console.warn('[tauriAgent] agent_permission_respond deny fallback failed:', err);
-            }
+          .then((decision: PermissionDecision) =>
+            invoke('agent_permission_respond', { requestId: req.requestId, decision }).catch((err) => {
+              console.warn('[tauriAgent] agent_permission_respond failed:', err);
+            })
           )
-        );
-    }),
-    listen<PermissionClearedEvent>('agent:permission:cleared', (event) => {
-      const sessionId = event.payload?.sessionId;
-      if (sessionId) {
-        usePermissionStore.getState().clearSessionRequests(sessionId);
-      }
-    }),
-    listen<ToolBridgeRequestEvent>('agent:tool:bridge:request', (event) => {
-      const req = event.payload;
-      void handleToolBridgeRequest(req)
-        .catch((error) => errorToolResult(error instanceof Error ? error.message : String(error)))
-        .then((result) =>
-          invoke('agent_tool_bridge_respond', { requestId: req.requestId, result }).catch((err) => {
-            console.warn('[tauriAgent] agent_tool_bridge_respond failed:', err);
-          })
-        );
-    }),
+          .catch(() =>
+            invoke('agent_permission_respond', { requestId: req.requestId, decision: 'deny' }).catch(
+              (err) => {
+                console.warn('[tauriAgent] agent_permission_respond deny fallback failed:', err);
+              }
+            )
+          );
+      })
+    ),
+    track(
+      listen<PermissionClearedEvent>('agent:permission:cleared', (event) => {
+        const sessionId = event.payload?.sessionId;
+        if (sessionId) {
+          usePermissionStore.getState().clearSessionRequests(sessionId);
+        }
+      })
+    ),
+    track(
+      listen<ToolBridgeRequestEvent>('agent:tool:bridge:request', (event) => {
+        const req = event.payload;
+        void handleToolBridgeRequest(req)
+          .catch((error) => errorToolResult(error instanceof Error ? error.message : String(error)))
+          .then((result) =>
+            invoke('agent_tool_bridge_respond', { requestId: req.requestId, result }).catch((err) => {
+              console.warn('[tauriAgent] agent_tool_bridge_respond failed:', err);
+            })
+          );
+      })
+    ),
   ])
     .then(() => undefined)
     .catch((err) => {
+      for (const unlisten of registered) {
+        unlisten();
+      }
       listenersPromise = null;
       throw err;
     });
@@ -429,9 +453,10 @@ export async function* runTauriPiTurn(input: PiTurnInput): AsyncGenerator<PiTurn
 
   let unlistenChunk: UnlistenFn | null = null;
   let unlistenDone: UnlistenFn | null = null;
+  let cleanedUp = false;
 
-  const sendAbort = () => {
-    if (abortSent || !invoked) return;
+  const sendAbort = (force = false) => {
+    if ((!force && abortSent) || !invoked) return;
     abortSent = true;
     usePermissionStore.getState().clearSessionRequests(input.sessionId);
     void invoke('agent_abort_turn', { sessionId: input.sessionId, turnId }).catch(() => undefined);
@@ -461,6 +486,10 @@ export async function* runTauriPiTurn(input: PiTurnInput): AsyncGenerator<PiTurn
       queue.push(chunk);
       wake();
     }).then((fn) => {
+      if (cleanedUp) {
+        fn();
+        return fn;
+      }
       unlistenChunk = fn;
       return fn;
     });
@@ -473,6 +502,10 @@ export async function* runTauriPiTurn(input: PiTurnInput): AsyncGenerator<PiTurn
       }
       wake();
     }).then((fn) => {
+      if (cleanedUp) {
+        fn();
+        return fn;
+      }
       unlistenDone = fn;
       return fn;
     });
@@ -505,8 +538,15 @@ export async function* runTauriPiTurn(input: PiTurnInput): AsyncGenerator<PiTurn
     } else {
       sessionToolEnv.set(input.sessionId, [toolEnvEntry]);
     }
+    activeTurnIdBySession.set(input.sessionId, turnId);
     invoked = true;
     await invoke('agent_run_turn', { turnId, input: rustInput });
+    // If abort fired while `agent_run_turn` was opening session storage on the
+    // Rust side, the first `agent_abort_turn` may have arrived before registration.
+    if (input.signal?.aborted) {
+      sendAbort(true);
+      input.signal.throwIfAborted();
+    }
 
     const TAURI_IDLE_TIMEOUT_MS = 330_000;
     while (!done || queue.length > 0) {
@@ -538,6 +578,10 @@ export async function* runTauriPiTurn(input: PiTurnInput): AsyncGenerator<PiTurn
 
     if (doneError) throw doneError;
   } finally {
+    cleanedUp = true;
+    if (activeTurnIdBySession.get(input.sessionId) === turnId) {
+      activeTurnIdBySession.delete(input.sessionId);
+    }
     input.signal?.removeEventListener('abort', onAbort);
     const stack = sessionToolEnv.get(input.sessionId);
     if (stack) {
@@ -568,13 +612,17 @@ export async function compactTauriAgent(
   sessionId: string,
   instructions?: string
 ): Promise<{ compacted: boolean }> {
+  const id = sessionId.trim();
+  if (!id || !isTauriRuntime()) {
+    return { compacted: false };
+  }
   await ensureTauriAgentListeners();
   const route = activeByokRoute();
   if (!route) {
     throw new Error('No API key configured. Please add your API key in Settings > Providers to compact.');
   }
   const compacted = await invoke<boolean>('agent_compact', {
-    sessionId,
+    sessionId: id,
     route: toRustByokRoute(route),
     instructions: instructions ?? null,
   });
@@ -586,13 +634,17 @@ export async function deleteTauriAgent(sessionId: string): Promise<void> {
   if (!id) return;
   clearTurnContextCache(id);
   sessionToolEnv.delete(id);
+  activeTurnIdBySession.delete(id);
   usePermissionStore.getState().clearSessionRequests(id);
+  useSubAgentTraceStore.getState().clearSession(id);
   await invoke('agent_delete_session', { sessionId: id }).catch(() => undefined);
 }
 
 export async function deleteAllTauriAgents(sessionIds: readonly string[]): Promise<void> {
   clearAllTurnContextCaches();
   sessionToolEnv.clear();
+  activeTurnIdBySession.clear();
+  useSubAgentTraceStore.getState().clearAll();
   const permStore = usePermissionStore.getState();
   const toClear = new Set(sessionIds.map((id) => id.trim()).filter(Boolean));
   for (const req of permStore.pendingRequests) {

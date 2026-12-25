@@ -5,17 +5,29 @@ use std::sync::OnceLock;
 use super::super::guard::tool_call_fingerprint;
 use super::super::types::{AgentMessage, ContentPart};
 
-fn loaded_context_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?s)<(aetheio_loaded_context|project_context)>\n.*?\n</(?:aetheio_loaded_context|project_context)>")
-            .expect("valid loaded context regex")
+fn loaded_context_regexes() -> &'static [(&'static str, &'static str, Regex)] {
+    static RES: OnceLock<Vec<(&'static str, &'static str, Regex)>> = OnceLock::new();
+    RES.get_or_init(|| {
+        vec![
+            (
+                "aetheio_loaded_context",
+                "[Loaded context unchanged; use the earlier copy.]",
+                Regex::new(r"(?s)<aetheio_loaded_context>\r?\n.*?\r?\n</aetheio_loaded_context>")
+                    .expect("valid aetheio_loaded_context regex"),
+            ),
+            (
+                "project_context",
+                "[Project context unchanged; use the earlier copy.]",
+                Regex::new(r"(?s)<project_context>\r?\n.*?\r?\n</project_context>")
+                    .expect("valid project_context regex"),
+            ),
+        ]
     })
 }
 
 pub fn deduplicate_loaded_context(messages: &[AgentMessage]) -> Vec<AgentMessage> {
-    let re = loaded_context_regex();
-    let mut previous: HashMap<String, String> = HashMap::new();
+    let regexes = loaded_context_regexes();
+    let mut previous: HashMap<&str, String> = HashMap::new();
     let mut out = messages.to_vec();
 
     for msg in &mut out {
@@ -27,22 +39,23 @@ pub fn deduplicate_loaded_context(messages: &[AgentMessage]) -> Vec<AgentMessage
                 if !text.contains("<aetheio_loaded_context>") && !text.contains("<project_context>") {
                     continue;
                 }
-                let replaced = re.replace_all(text, |caps: &regex::Captures| {
-                    let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
-                    let kind = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                    if previous.get(kind).is_some_and(|prev| prev == full) {
-                        if kind == "project_context" {
-                            "[Project context unchanged; use the earlier copy.]".to_string()
-                        } else {
-                            "[Loaded context unchanged; use the earlier copy.]".to_string()
-                        }
-                    } else {
-                        previous.insert(kind.to_string(), full.to_string());
-                        full.to_string()
+                for (kind, placeholder, re) in regexes {
+                    let needle = format!("<{kind}>");
+                    if !text.contains(&needle) {
+                        continue;
                     }
-                });
-                if replaced != *text {
-                    *text = replaced.into_owned();
+                    let replaced = re.replace_all(text, |caps: &regex::Captures| {
+                        let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+                        if previous.get(kind).is_some_and(|prev| prev == full) {
+                            (*placeholder).to_string()
+                        } else {
+                            previous.insert(kind, full.to_string());
+                            full.to_string()
+                        }
+                    });
+                    if replaced != *text {
+                        *text = replaced.into_owned();
+                    }
                 }
             }
         }
@@ -54,10 +67,10 @@ pub fn prepare_compaction_transcript(messages: &[AgentMessage]) -> String {
     let deduped = deduplicate_loaded_context(messages);
     let mut reads: HashMap<String, String> = HashMap::new();
     let mut latest_read: HashMap<String, String> = HashMap::new();
-    let mut write_paths: HashMap<String, String> = HashMap::new();
-    let mut latest_write: HashMap<String, String> = HashMap::new();
+    let mut write_paths: HashMap<String, (String, String, usize)> = HashMap::new();
+    let mut latest_write: HashMap<String, (String, usize)> = HashMap::new();
 
-    for msg in &deduped {
+    for (msg_idx, msg) in deduped.iter().enumerate() {
         if msg.role == "assistant" {
             for part in &msg.content {
                 if let ContentPart::ToolCall { id, name, arguments, .. } = part {
@@ -65,10 +78,17 @@ pub fn prepare_compaction_transcript(messages: &[AgentMessage]) -> String {
                         reads.insert(id.clone(), tool_call_fingerprint(name, arguments));
                     }
                     if matches!(name.as_str(), "write" | "edit" | "write_file" | "edit_file") {
-                        if let Some(p) = arguments.get("path").and_then(|v| v.as_str()) {
-                            if !p.is_empty() {
-                                write_paths.insert(id.clone(), p.to_string());
-                                latest_write.insert(p.to_string(), id.clone());
+                        let is_append = arguments
+                            .get("append")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if !is_append {
+                            if let Some(p) = arguments.get("path").and_then(|v| v.as_str()) {
+                                let trimmed = p.trim();
+                                if !trimmed.is_empty() {
+                                    let key = trimmed.replace('\\', "/");
+                                    write_paths.insert(id.clone(), (trimmed.to_string(), key, msg_idx));
+                                }
                             }
                         }
                     }
@@ -78,6 +98,9 @@ pub fn prepare_compaction_transcript(messages: &[AgentMessage]) -> String {
             if let Some(ref call_id) = msg.tool_call_id {
                 if let Some(fp) = reads.get(call_id) {
                     latest_read.insert(fp.clone(), call_id.clone());
+                }
+                if let Some((_, key, call_idx)) = write_paths.get(call_id) {
+                    latest_write.insert(key.clone(), (call_id.clone(), *call_idx));
                 }
             }
         }
@@ -107,19 +130,34 @@ pub fn prepare_compaction_transcript(messages: &[AgentMessage]) -> String {
                     parts_text.push(format!("[image {mime_type}: bytes omitted; retain described findings]"));
                 }
                 ContentPart::ToolCall { id, name, arguments, .. } => {
-                    if let Some(path) = write_paths.get(id) {
-                        if latest_write.get(path) != Some(id) {
-                            parts_text.push(format!(
-                                "[toolCall {name} path={path}: Superseded by a later write/edit of this file]"
-                            ));
-                            continue;
+                    if let Some((path, key, call_idx)) = write_paths.get(id) {
+                        if let Some((latest_id, latest_idx)) = latest_write.get(key) {
+                            if latest_id != id && *call_idx < *latest_idx {
+                                parts_text.push(format!(
+                                    "[toolCall {name} path={path}: Superseded by a later write/edit of this file]"
+                                ));
+                                continue;
+                            }
                         }
                     }
                     parts_text.push(format!("[toolCall {name} args={arguments}]"));
                 }
             }
         }
-        lines.push(format!("{}: {}", msg.role, parts_text.join("\n")));
+        if parts_text.is_empty() {
+            continue;
+        }
+        if msg.role == "toolResult" {
+            let name = msg.tool_name.as_deref().unwrap_or("tool");
+            let tag = if msg.is_error {
+                format!("[toolResult {name} ERROR]")
+            } else {
+                format!("[toolResult {name}]")
+            };
+            lines.push(format!("{tag}: {}", parts_text.join("\n")));
+        } else {
+            lines.push(format!("{}: {}", msg.role, parts_text.join("\n")));
+        }
     }
     lines.join("\n\n")
 }
@@ -218,6 +256,17 @@ mod tests {
                 usage: None,
             },
             AgentMessage {
+                role: "toolResult".to_string(),
+                content: vec![ContentPart::Text {
+                    text: "wrote b.rs".to_string(),
+                }],
+                tool_call_id: Some("w1".to_string()),
+                tool_name: Some("write_file".to_string()),
+                is_error: false,
+                stop_reason: None,
+                usage: None,
+            },
+            AgentMessage {
                 role: "assistant".to_string(),
                 content: vec![
                     ContentPart::ToolCall {
@@ -250,6 +299,17 @@ mod tests {
                 stop_reason: None,
                 usage: None,
             },
+            AgentMessage {
+                role: "toolResult".to_string(),
+                content: vec![ContentPart::Text {
+                    text: "edited b.rs".to_string(),
+                }],
+                tool_call_id: Some("w2".to_string()),
+                tool_name: Some("edit_file".to_string()),
+                is_error: false,
+                stop_reason: None,
+                usage: None,
+            },
         ];
 
         let transcript = prepare_compaction_transcript(&msgs);
@@ -259,5 +319,93 @@ mod tests {
         assert!(transcript.contains("fresh contents"));
         assert!(transcript.contains("[toolCall write_file path=b.rs: Superseded by a later write/edit of this file]"));
         assert!(transcript.contains("[toolCall edit_file args="));
+    }
+
+    fn tool_call_part(id: &str, name: &str, arguments: serde_json::Value) -> ContentPart {
+        ContentPart::ToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments,
+            raw_arguments: None,
+        }
+    }
+
+    fn assistant_msg(content: Vec<ContentPart>) -> AgentMessage {
+        AgentMessage {
+            role: "assistant".to_string(),
+            content,
+            tool_call_id: None,
+            tool_name: None,
+            is_error: false,
+            stop_reason: None,
+            usage: None,
+        }
+    }
+
+    fn tool_result_msg(id: &str, name: &str, text: &str, is_error: bool) -> AgentMessage {
+        AgentMessage {
+            role: "toolResult".to_string(),
+            content: vec![ContentPart::Text {
+                text: text.to_string(),
+            }],
+            tool_call_id: Some(id.to_string()),
+            tool_name: Some(name.to_string()),
+            is_error,
+            stop_reason: None,
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn failed_or_append_write_does_not_supersede_prior_successful_write() {
+        let msgs = vec![
+            assistant_msg(vec![tool_call_part(
+                "w1",
+                "write_file",
+                json!({ "path": "dir\\b.rs", "content": "good v1" }),
+            )]),
+            tool_result_msg("w1", "write_file", "ok", false),
+            assistant_msg(vec![
+                tool_call_part(
+                    "w2",
+                    "edit_file",
+                    json!({ "path": "dir/b.rs", "old_text": "nope", "new_text": "v2" }),
+                ),
+                tool_call_part(
+                    "w3",
+                    "write_file",
+                    json!({ "path": "dir/b.rs", "content": "part2", "append": true }),
+                ),
+            ]),
+            tool_result_msg("w2", "edit_file", "match not found", true),
+            tool_result_msg("w3", "write_file", "appended", false),
+            assistant_msg(vec![ContentPart::Thinking {
+                thinking: "only thinking".to_string(),
+                signature: None,
+            }]),
+        ];
+
+        let transcript = prepare_compaction_transcript(&msgs);
+        assert!(transcript.contains("good v1"));
+        assert!(transcript.contains("part2"));
+        assert!(transcript.contains("match not found"));
+        assert!(transcript.contains("[toolResult edit_file ERROR]"));
+        assert!(!transcript.contains("Superseded"));
+        assert!(!transcript.contains("assistant: \n"));
+        assert!(!transcript.ends_with("assistant: "));
+    }
+
+    #[test]
+    fn deduplicate_loaded_context_does_not_cross_match_closing_tags() {
+        let block = "<aetheio_loaded_context>\nliteral </project_context>\nrest of file\n</aetheio_loaded_context>";
+        let msgs = vec![
+            text_msg("user", &format!("{block}\nfirst")),
+            text_msg("user", &format!("{block}\nsecond")),
+        ];
+        let deduped = deduplicate_loaded_context(&msgs);
+        let ContentPart::Text { text: second } = &deduped[1].content[0] else {
+            panic!("expected text");
+        };
+        assert_eq!(second, "[Loaded context unchanged; use the earlier copy.]\nsecond");
     }
 }

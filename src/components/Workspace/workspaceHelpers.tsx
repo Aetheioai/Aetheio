@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   FileCode2,
@@ -33,6 +33,20 @@ export interface UnifiedChangeItem {
 }
 
 const WINDOWS_PATH_RE = /^[a-zA-Z]:[\\/]/;
+
+export function countTextLines(content: string): number {
+  if (!content) return 0;
+  let count = 1;
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content.charCodeAt(i);
+    if (ch === 10) count += 1;
+    else if (ch === 13) {
+      count += 1;
+      if (content.charCodeAt(i + 1) === 10) i += 1;
+    }
+  }
+  return count;
+}
 
 export function normalizePathKey(rawPath: string, activeRoot?: string | null): string {
   const forward = rawPath.replace(/\\/g, '/').trim();
@@ -179,18 +193,29 @@ export const TreeRow = memo<{
   depth: number;
   selectedPath: string | null;
   changesByPath: Map<string, UnifiedChangeItem>;
+  activeRoot?: string | null;
   forceOpen?: boolean;
   expandSignal?: { expanded: boolean; nonce: number };
   onSelect: (path: string) => void;
-}>(({ node, depth, selectedPath, changesByPath, forceOpen = false, expandSignal, onSelect }) => {
+}>(({ node, depth, selectedPath, changesByPath, activeRoot, forceOpen = false, expandSignal, onSelect }) => {
   const isAncestorOfSelected = Boolean(
     selectedPath && selectedPath.startsWith(`${node.path}/`)
   );
   const [open, setOpen] = useState(() => forceOpen || isAncestorOfSelected);
+  const prevForceOpenRef = useRef(forceOpen);
 
   useEffect(() => {
-    setOpen(forceOpen || isAncestorOfSelected);
+    if (forceOpen) {
+      setOpen(true);
+    } else if (prevForceOpenRef.current) {
+      setOpen(isAncestorOfSelected);
+    }
+    prevForceOpenRef.current = forceOpen;
   }, [forceOpen, isAncestorOfSelected]);
+
+  useEffect(() => {
+    if (isAncestorOfSelected) setOpen(true);
+  }, [isAncestorOfSelected]);
 
   useEffect(() => {
     if (expandSignal && expandSignal.nonce > 0) {
@@ -241,6 +266,7 @@ export const TreeRow = memo<{
                 depth={depth + 1}
                 selectedPath={selectedPath}
                 changesByPath={changesByPath}
+                activeRoot={activeRoot}
                 forceOpen={forceOpen}
                 expandSignal={expandSignal}
                 onSelect={onSelect}
@@ -253,7 +279,7 @@ export const TreeRow = memo<{
   }
 
   const selected = selectedPath === node.path;
-  const change = changesByPath.get(normalizePathKey(node.path));
+  const change = changesByPath.get(normalizePathKey(node.path, activeRoot));
   const marker = change ? changeMarker(change.kind) : null;
 
   return (

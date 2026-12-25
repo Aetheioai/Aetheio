@@ -5,6 +5,7 @@ import {
   deleteWorkspaceFiles,
   editWorkspaceTextFile,
   listWorkspaceFiles,
+  readAllWorkspaceTextFiles,
   readWorkspaceFileBytes,
   readWorkspaceTextFile,
   setWorkspaceDriverForTests,
@@ -16,6 +17,8 @@ import {
 import {
   normalizeWorkspacePath,
   resolveWorkspaceAsset,
+  workspaceBasename,
+  workspaceDirname,
   workspaceSessionKey,
   WorkspacePathError,
 } from './paths';
@@ -121,7 +124,10 @@ describe('workspace paths', () => {
   it('rejects host-style and escaping paths and enforces exact limits', () => {
     const invalid = [
       '\\\\server\\share\\file.txt',
+      '/\\server\\share\\file.txt',
+      '\\/server/share/file.txt',
       'C:/absolute.txt',
+      '/C:/Windows/system.ini',
       'c:relative.txt',
       'a/../..',
       '..',
@@ -132,11 +138,15 @@ describe('workspace paths', () => {
       'bad\tname.txt',
       'bad\u007fname.txt',
       'src/.aetheio-cache/state.json',
+      '.AETHEIO-trash/hidden.txt',
       '.aetheio-settings',
     ];
     for (const input of invalid) {
       expect(() => normalizeWorkspacePath(input), input).toThrow(WorkspacePathError);
     }
+
+    expect(workspaceBasename('src\\components\\App.tsx')).toBe('App.tsx');
+    expect(workspaceDirname('src\\components\\App.tsx')).toBe('src\\components');
 
     expect(normalizeWorkspacePath('.aetheio-state/chat.json', { allowInternal: true })).toBe(
       '.aetheio-state/chat.json'
@@ -456,5 +466,37 @@ describe('workspace service limits and storage errors', () => {
       existingTrash[0].path,
       existingTrash[1].path,
     ]);
+  });
+
+  it('prunes enough trash slots for the full batch delete and deduplicates paths', async () => {
+    const existingTrash = Array.from({ length: WORKSPACE_TRASH_KEEP }, (_, index) => ({
+      path: `${WORKSPACE_TRASH_DIR}/${String(index).padStart(14, '0')}_${index}.txt`,
+      size: 1,
+      modifiedAt: 0,
+    }));
+    const files = ['a.txt', 'b.txt', 'c.txt'];
+    for (const name of files) {
+      await driver.write(SESSION, name, new Uint8Array([1]));
+    }
+    const originalList = driver.list.bind(driver);
+    driver.list = async (sessionId) => [...existingTrash, ...(await originalList(sessionId))];
+
+    const result = await deleteWorkspaceFiles(SESSION, ['a.txt', './a.txt', 'b.txt', 'c.txt']);
+    expect(result.deleted.map((d) => d.path)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+
+    const remainingTrash = (await originalList(SESSION)).filter((e) =>
+      e.path.startsWith(`${WORKSPACE_TRASH_DIR}/`)
+    );
+    expect(remainingTrash).toHaveLength(3);
+  });
+
+  it('skips files that would exceed readAllWorkspaceTextFiles budget', async () => {
+    await writeWorkspaceTextFile(SESSION, 'a.txt', '123456');
+    await writeWorkspaceTextFile(SESSION, 'b.txt', '1234567890');
+
+    const result = await readAllWorkspaceTextFiles(SESSION, 10);
+    expect(result.files.map((f) => f.path)).toEqual(['a.txt']);
+    expect(result.totalBytes).toBe(6);
+    expect(result.skipped).toBe(1);
   });
 });

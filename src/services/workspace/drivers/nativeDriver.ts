@@ -62,7 +62,7 @@ class NativeWorkspaceDriver implements WorkspaceDriver {
       return { path, size: bytes.byteLength, modifiedAt: Date.now(), bytes };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      if (/ENOENT|Not a file|os error 2|cannot find the file|No such file/i.test(msg)) return null;
+      if (/ENOENT|Not a file|os error [23]\b|cannot find the (?:file|path)|No such file/i.test(msg)) return null;
       throw error;
     }
   }
@@ -78,7 +78,8 @@ class NativeWorkspaceDriver implements WorkspaceDriver {
   async deleteWorkspace(sessionId: string): Promise<void> {
     // Only delete managed per-chat desktop workspaces; never delete user-attached folders.
     if (localFolderFor(sessionId)) return;
-    await nativeBridge()?.deleteWorkspace?.(sessionId);
+    const promise = nativeBridge()?.deleteWorkspace?.(sessionId);
+    if (promise) await withNativeDeadline(promise, 'deleting the workspace');
   }
 }
 
@@ -88,18 +89,24 @@ class NativeWorkspaceDriver implements WorkspaceDriver {
  */
 export class HybridWorkspaceDriver implements WorkspaceDriver {
   private readonly native = new NativeWorkspaceDriver();
-  private fallback: WorkspaceDriver | null = null;
+  private fallbackPromise: Promise<WorkspaceDriver> | null = null;
 
   async init(): Promise<void> {
     await ensureLocalFolders();
   }
 
-  private async fallbackDriver(): Promise<WorkspaceDriver> {
-    if (this.fallback) return this.fallback;
-    const idb = new IdbWorkspaceDriver();
-    await idb.init();
-    this.fallback = idb;
-    return idb;
+  private fallbackDriver(): Promise<WorkspaceDriver> {
+    if (!this.fallbackPromise) {
+      const idb = new IdbWorkspaceDriver();
+      this.fallbackPromise = idb
+        .init()
+        .then(() => idb)
+        .catch((error) => {
+          this.fallbackPromise = null;
+          throw error;
+        });
+    }
+    return this.fallbackPromise;
   }
 
   private async backing(): Promise<WorkspaceDriver> {
@@ -129,6 +136,7 @@ export class HybridWorkspaceDriver implements WorkspaceDriver {
   }
 
   async deleteWorkspace(sessionId: string): Promise<void> {
+    await ensureLocalFolders();
     if (localFolderFor(sessionId)) return;
     return (await this.backing()).deleteWorkspace(sessionId);
   }

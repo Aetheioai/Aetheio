@@ -114,17 +114,17 @@ export interface SessionFileChange {
 export function normalizeSessionDiffPath(rawPath: string, root?: string | null): string {
   const forward = rawPath.replace(/\\/g, '/').trim();
   if (root) {
-    const cleanRoot = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    const cleanRoot = root.replace(/\\/g, '/').trim().replace(/\/+$/, '');
     if (cleanRoot) {
       const lowerPath = forward.toLowerCase();
       const lowerRoot = cleanRoot.toLowerCase();
       if (lowerPath === lowerRoot) return '';
       if (lowerPath.startsWith(`${lowerRoot}/`)) {
-        return forward.slice(cleanRoot.length + 1);
+        return forward.slice(cleanRoot.length + 1).replace(/^\/+/, '');
       }
     }
   }
-  return forward.replace(/^\.\//, '');
+  return forward.replace(/^(?:\.\/)+/, '');
 }
 
 function normalizeLf(text: string): string {
@@ -411,6 +411,7 @@ export const useSessionDiffStore = create<SessionDiffState>((set, get) => ({
   clearSession(sessionId) {
     const id = sessionId.trim();
     set((state) => {
+      if (!(id in state.bySession)) return state;
       const next = { ...state.bySession };
       delete next[id];
       return { bySession: next };
@@ -418,7 +419,7 @@ export const useSessionDiffStore = create<SessionDiffState>((set, get) => ({
   },
 
   clearAll() {
-    set({ bySession: {} });
+    set((state) => (Object.keys(state.bySession).length === 0 ? state : { bySession: {} }));
   },
 
   getChanges(sessionId) {
@@ -435,7 +436,13 @@ export const useSessionDiffStore = create<SessionDiffState>((set, get) => ({
       if (!map || !(key in map)) return state;
       const nextMap = { ...map };
       delete nextMap[key];
-      return { bySession: { ...state.bySession, [id]: nextMap } };
+      const nextBySession = { ...state.bySession };
+      if (Object.keys(nextMap).length === 0) {
+        delete nextBySession[id];
+      } else {
+        nextBySession[id] = nextMap;
+      }
+      return { bySession: nextBySession };
     });
   },
 }));

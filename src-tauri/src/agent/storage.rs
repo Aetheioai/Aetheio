@@ -369,6 +369,12 @@ impl SessionStorage {
             retained.remove(0);
         }
 
+        // If walking backward pulled in the entire transcript, nothing would be
+        // compacted; skip inserting a duplicate summary.
+        if retained.len() >= total as usize {
+            return Ok(false);
+        }
+
         tx.execute("DELETE FROM entries", [])
             .map_err(|e| format!("Failed to clear entries for compaction: {e}"))?;
 
@@ -642,5 +648,46 @@ mod tests {
         let compacted = storage.list_entries(None, 100, false).unwrap();
         assert_eq!(compacted.len(), 2);
         assert_eq!(compacted[0].kind, "pi.compaction");
+    }
+
+    #[test]
+    fn replace_with_compaction_skips_when_backward_walk_retains_all_rows() {
+        let storage = SessionStorage::open_in_memory().expect("in-memory db");
+        let assistant = AgentMessage {
+            role: "assistant".to_string(),
+            content: vec![crate::agent::types::ContentPart::ToolCall {
+                id: "tc-1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({}),
+                raw_arguments: None,
+            }],
+            tool_call_id: None,
+            tool_name: None,
+            is_error: false,
+            stop_reason: Some("toolUse".to_string()),
+            usage: None,
+        };
+        storage.append_entry("pi.assistant", &assistant).unwrap();
+        for i in 0..2 {
+            let res = AgentMessage {
+                role: "toolResult".to_string(),
+                content: vec![crate::agent::types::ContentPart::Text {
+                    text: format!("out-{i}"),
+                }],
+                tool_call_id: Some(format!("tc-{i}")),
+                tool_name: Some("read_file".to_string()),
+                is_error: false,
+                stop_reason: None,
+                usage: None,
+            };
+            storage.append_entry("pi.toolResult", &res).unwrap();
+        }
+        assert!(!storage.replace_with_compaction("dup summary", 2).unwrap());
+        assert_eq!(storage.list_all_entries(false).unwrap().len(), 3);
+        assert!(storage
+            .list_all_entries(false)
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != "pi.compaction"));
     }
 }

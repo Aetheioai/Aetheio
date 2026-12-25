@@ -24,6 +24,10 @@ describe('scriptAwareTokensForChars', () => {
     const expected = Math.ceil(6 / 4 + 3 / 1.5 + 2 / 1);
     expect(scriptAwareTokensForChars(mixed)).toBe(expected);
   });
+
+  it('prices surrogate-pair emoji without undercounting UTF-16 code units', () => {
+    expect(scriptAwareTokensForChars('😀😀😀😀')).toBe(8);
+  });
 });
 
 describe('estimateMessageTokens (script-aware)', () => {
@@ -71,5 +75,30 @@ describe('estimateMessageTokens (script-aware)', () => {
       },
     } as ChatMessage);
     expect(withScan - base).toBe(15_000);
+  });
+
+  it('does not upscale small images or break on non-finite dimensions', () => {
+    const base = estimateMessageTokens(msg('icon'));
+    const small = estimateMessageTokens({
+      ...msg('icon'),
+      file: { name: 'icon.png', type: 'IMAGE/PNG', width: 100, height: 100 },
+    } as ChatMessage);
+    expect(small - base).toBe(85 + 170);
+
+    const infinite = estimateMessageTokens({
+      ...msg('icon'),
+      file: { name: 'bad.png', type: 'image/png', width: Infinity, height: 100 },
+    } as ChatMessage);
+    expect(infinite - base).toBe(1000);
+  });
+
+  it('does not throw when tool call arguments are circular', () => {
+    const circular: Record<string, unknown> = { a: 1 };
+    circular.self = circular;
+    const message: ChatMessage = {
+      ...msg('call'),
+      toolCalls: [{ name: 'run', args: circular, output: 'ok' }],
+    };
+    expect(Number.isFinite(estimateMessageTokens(message))).toBe(true);
   });
 });

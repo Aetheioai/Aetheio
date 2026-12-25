@@ -101,7 +101,7 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
   setActiveTab: (sessionId, tabId) => {
     set((store) => {
       const current = store.bySession[sessionId] ?? createDefaultSessionTabs();
-      if (!current.tabs.some((t) => t.id === tabId)) return store;
+      if (current.activeTabId === tabId || !current.tabs.some((t) => t.id === tabId)) return store;
       return {
         bySession: {
           ...store.bySession,
@@ -156,7 +156,7 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
   },
 
   openFileTab: (sessionId, path, initialView = 'source') => {
-    const cleanPath = path.trim();
+    const cleanPath = path.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
     if (!cleanPath) return;
     const id = `file:${cleanPath}`;
     const title = workspaceBasename(cleanPath) || cleanPath;
@@ -220,7 +220,8 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
   },
 
   openTerminalTab: (sessionId, processId, title) => {
-    const id = processId ? `terminal:${processId}` : 'terminal:main';
+    const cleanProcessId = processId?.trim() || undefined;
+    const id = cleanProcessId ? `terminal:${cleanProcessId}` : 'terminal:main';
     const label = title?.trim() || 'Terminal';
     set((store) => {
       const current = store.bySession[sessionId] ?? createDefaultSessionTabs();
@@ -231,7 +232,7 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
             id,
             kind: 'terminal',
             title: label,
-            processId,
+            processId: cleanProcessId,
           }),
         },
       };
@@ -239,13 +240,15 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
   },
 
   bindTerminalProcess: (sessionId, tabId, processId) => {
+    const cleanProcessId = processId.trim();
+    if (!cleanProcessId) return;
     set((store) => {
       const current = store.bySession[sessionId];
       if (!current) return store;
       const index = current.tabs.findIndex((t) => t.id === tabId && t.kind === 'terminal');
-      if (index === -1 || current.tabs[index].processId === processId) return store;
+      if (index === -1 || current.tabs[index].processId === cleanProcessId) return store;
       const tabs = [...current.tabs];
-      tabs[index] = { ...tabs[index], processId };
+      tabs[index] = { ...tabs[index], processId: cleanProcessId };
       return {
         bySession: {
           ...store.bySession,
@@ -304,7 +307,8 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
 
   closeOtherTabs: (sessionId, keepTabId) => {
     set((store) => {
-      const current = store.bySession[sessionId] ?? createDefaultSessionTabs();
+      const current = store.bySession[sessionId];
+      if (!current) return store;
       const kept = current.tabs.find((t) => t.id === keepTabId);
       const nextTabs =
         kept && kept.id !== OVERVIEW_TAB.id
@@ -313,6 +317,13 @@ export const useOverviewTabsStore = create<OverviewTabsStore>((set, get) => ({
       const nextActive = nextTabs.some((t) => t.id === keepTabId)
         ? keepTabId
         : OVERVIEW_TAB.id;
+      if (
+        current.activeTabId === nextActive &&
+        current.tabs.length === nextTabs.length &&
+        current.tabs.every((t, i) => t.id === nextTabs[i].id)
+      ) {
+        return store;
+      }
       return {
         bySession: {
           ...store.bySession,

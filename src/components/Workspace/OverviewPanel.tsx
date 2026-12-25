@@ -94,6 +94,7 @@ interface TabContextMenuState {
 
 const EMPTY_SESSION_CHANGES: Record<string, SessionFileChange> = {};
 const FALLBACK_OVERVIEW_TAB: OverviewTab = { id: 'overview', kind: 'overview', title: 'Overview' };
+const FALLBACK_OVERVIEW_TABS: OverviewTab[] = [FALLBACK_OVERVIEW_TAB];
 
 function createDefaultPanelUi(sessionId?: string): PanelUiState {
   const initialChanges = sessionId
@@ -154,6 +155,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   const tabStripRef = useRef<HTMLDivElement>(null);
   const tabMenuRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const activeSessionIdRef = useRef(sessionId);
+  const gitMetaEpochRef = useRef(0);
+  const lastAutoOpenedFileRef = useRef<string | null>(null);
+  activeSessionIdRef.current = sessionId;
   const [panelUi, setPanelUi] = useState<PanelUiState>(() => createDefaultPanelUi(sessionId));
   const [panelWidth, setPanelWidth] = useState<number>(() =>
     clampWorkspacePanelWidth(
@@ -184,7 +189,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   const reportError = useWorkspaceStore((state) => state.reportError);
 
   const tabsState = useOverviewTabsStore((state) => (sessionId ? state.bySession[sessionId] : undefined));
-  const tabs = tabsState?.tabs ?? [FALLBACK_OVERVIEW_TAB];
+  const tabs = tabsState?.tabs ?? FALLBACK_OVERVIEW_TABS;
   const activeTabId = tabsState?.activeTabId ?? FALLBACK_OVERVIEW_TAB.id;
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -210,7 +215,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     if (!sessionId) return;
     const sync = () => {
       const next = useSessionDiffStore.getState().bySession[sessionId] ?? EMPTY_SESSION_CHANGES;
-      patchPanelUi({ sessionChanges: next });
+      patchPanelUi((prev) => (prev.sessionChanges === next ? prev : { ...prev, sessionChanges: next }));
     };
     sync();
     return useSessionDiffStore.subscribe(sync);
@@ -231,6 +236,9 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   }, []);
 
   useEffect(() => {
+    activeSessionIdRef.current = sessionId;
+    gitMetaEpochRef.current += 1;
+    lastAutoOpenedFileRef.current = null;
     const store = useWorkspaceStore.getState();
     if (!sessionId) {
       store.setPanelOpen(false);
@@ -245,6 +253,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     setQuickQuery('');
     setTabMenu(null);
     setIsFullscreen(false);
+    setIsResizing(false);
     patchPanelUi({
       envContext: null,
       gitFiles: [],
@@ -260,15 +269,21 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   }, [sessionId, patchPanelUi]);
 
   useEffect(() => {
+    if (isMobile || isFullscreen) {
+      setIsResizing(false);
+    }
+  }, [isMobile, isFullscreen]);
+
+  useEffect(() => {
     if (!isFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !quickOpen) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !quickOpen && !tabMenu) {
         setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, quickOpen]);
+  }, [isFullscreen, quickOpen, tabMenu]);
 
   const updateTabOverflow = useCallback(() => {
     const el = tabStripRef.current;
@@ -351,12 +366,15 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
     const loadNativeMeta = async () => {
+      const epoch = gitMetaEpochRef.current;
       const [env, git, procs] = await Promise.all([
         bridge.envContext?.(sessionId).catch(() => null),
         bridge.gitDiff?.(sessionId).catch(() => null),
         bridge.listProcesses?.(sessionId).catch(() => []),
       ]);
-      if (cancelled) return;
+      if (cancelled || activeSessionIdRef.current !== sessionId || epoch !== gitMetaEpochRef.current) {
+        return;
+      }
       patchPanelUi({
         envContext: env ?? null,
         gitFiles: git?.isRepo ? git.files : [],
@@ -373,14 +391,16 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       if (event.sessionId !== sessionId) return;
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        if (cancelled) return;
+        if (cancelled || activeSessionIdRef.current !== sessionId) return;
+        const epoch = ++gitMetaEpochRef.current;
         void useWorkspaceStore.getState().refresh();
         void bridge.gitDiff?.(sessionId)
           .then((git) => {
-            if (!cancelled && git) {
+            if (!cancelled && activeSessionIdRef.current === sessionId && epoch === gitMetaEpochRef.current && git) {
               patchPanelUi({
                 gitFiles: git.isRepo ? git.files : [],
                 gitDiffsByPath: {},
+                loadingGitDiffPaths: {},
               });
             }
           })
@@ -388,10 +408,11 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       }, 180);
     });
 
-    const unsubProc = bridge.onProcessUpdated?.(() => {
+    const unsubProc = bridge.onProcessUpdated?.((payload) => {
+      if (payload?.sessionId && payload.sessionId !== sessionId) return;
       void bridge.listProcesses?.(sessionId)
         .then((procs) => {
-          if (!cancelled && Array.isArray(procs)) {
+          if (!cancelled && activeSessionIdRef.current === sessionId && Array.isArray(procs)) {
             patchPanelUi({ processes: procs });
           }
         })
@@ -407,14 +428,19 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     };
   }, [sessionId, patchPanelUi]);
 
-  // Sync workspace selected file when switching to a file tab.
+  // Auto-open once per (session, tab, path) so refreshing a deleted file tab does not loop.
   useEffect(() => {
-    if (activeTab.kind === 'file' && activeTab.path) {
-      if (selectedPath !== activeTab.path) {
-        void openFile(activeTab.path);
-      }
+    if (activeTab.kind !== 'file' || !activeTab.path) {
+      lastAutoOpenedFileRef.current = null;
+      return;
     }
-  }, [activeTab, selectedPath, openFile]);
+    const openKey = `${sessionId}:${activeTab.id}:${activeTab.path}`;
+    if (lastAutoOpenedFileRef.current === openKey) return;
+    lastAutoOpenedFileRef.current = openKey;
+    if (selectedPath !== activeTab.path) {
+      void openFile(activeTab.path);
+    }
+  }, [sessionId, activeTab.id, activeTab.kind, activeTab.path, selectedPath, openFile]);
 
   const activeRoot = panelUi.envContext?.activeRoot ?? null;
   const unifiedChanges = useMemo<UnifiedChangeItem[]>(() => {
@@ -473,9 +499,12 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     if (!trimmed) return [];
     return filterWorkspaceFiles(files, trimmed).slice(0, 12);
   }, [files, quickQuery]);
-  const selectedFileChange = selectedPath
-    ? changesByPath.get(normalizePathKey(selectedPath, activeRoot)) ?? null
-    : null;
+  const activeFileChange =
+    activeTab.kind === 'file' && activeTab.path
+      ? changesByPath.get(normalizePathKey(activeTab.path, activeRoot)) ?? null
+      : null;
+  const isActiveFileSelected =
+    activeTab.kind === 'file' && Boolean(activeTab.path) && selectedPath === activeTab.path;
 
   const fileKeySet = useMemo(() => {
     const set = new Set<string>();
@@ -492,7 +521,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
   const missingFileTabIds = useMemo(() => {
     const missing = new Set<string>();
-    if (isLoading || filesVersion === 0 || files.length === 0) return missing;
+    if (isLoading || filesVersion === 0) return missing;
     for (const tab of tabs) {
       if (tab.kind === 'file' && tab.path) {
         const key = normalizePathKey(tab.path, activeRoot);
@@ -502,7 +531,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       }
     }
     return missing;
-  }, [tabs, isLoading, filesVersion, files.length, fileKeySet, activeRoot]);
+  }, [tabs, isLoading, filesVersion, fileKeySet, activeRoot]);
 
   const numericPanelWidth = Number(panelWidth) || WORKSPACE_PANEL_DEFAULT_WIDTH;
 
@@ -521,12 +550,20 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     const handle = event.currentTarget;
     handle.dataset.startX = String(event.clientX);
     handle.dataset.startWidth = String(numericPanelWidth);
+    handle.dataset.pointerId = String(event.pointerId);
     setIsResizing(true);
-    handle.setPointerCapture?.(event.pointerId);
+    try {
+      handle.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Some webviews reject pointer capture for synthetic events.
+    }
   };
 
   const movePanelResize = (event: React.PointerEvent<HTMLDivElement>) => {
     const handle = event.currentTarget;
+    if (handle.dataset.pointerId !== undefined && Number(handle.dataset.pointerId) !== event.pointerId) {
+      return;
+    }
     const startX = Number(handle.dataset.startX);
     const startWidth = Number(handle.dataset.startWidth);
     if (!Number.isFinite(startX) || !Number.isFinite(startWidth)) return;
@@ -542,13 +579,26 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
   const endPanelResize = (event: React.PointerEvent<HTMLDivElement>) => {
     const handle = event.currentTarget;
-    if (handle.dataset.startX === undefined) return;
+    if (handle.dataset.pointerId !== undefined && Number(handle.dataset.pointerId) !== event.pointerId) {
+      return;
+    }
+    if (handle.dataset.startX === undefined) {
+      setIsResizing(false);
+      return;
+    }
     const finalWidth = Number(handle.dataset.currentWidth);
     delete handle.dataset.startX;
     delete handle.dataset.startWidth;
     delete handle.dataset.currentWidth;
+    delete handle.dataset.pointerId;
     setIsResizing(false);
-    handle.releasePointerCapture?.(event.pointerId);
+    try {
+      if (handle.hasPointerCapture?.(event.pointerId)) {
+        handle.releasePointerCapture?.(event.pointerId);
+      }
+    } catch {
+      // Capture may already have been released by the browser.
+    }
     storeWorkspacePanelWidth(Number.isFinite(finalWidth) ? finalWidth : numericPanelWidth);
   };
 
@@ -580,19 +630,23 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     void refresh();
     const bridge = nativeBridge();
     if (bridge) {
+      const epoch = ++gitMetaEpochRef.current;
       void bridge.gitDiff?.(sessionId)
         .then((git) => {
-          if (git) {
+          if (activeSessionIdRef.current === sessionId && epoch === gitMetaEpochRef.current && git) {
             patchPanelUi({
               gitFiles: git.isRepo ? git.files : [],
               gitDiffsByPath: {},
+              loadingGitDiffPaths: {},
             });
           }
         })
         .catch(() => undefined);
       void bridge.envContext?.(sessionId)
         .then((env) => {
-          if (env) patchPanelUi({ envContext: env });
+          if (activeSessionIdRef.current === sessionId && epoch === gitMetaEpochRef.current && env) {
+            patchPanelUi({ envContext: env });
+          }
         })
         .catch(() => undefined);
     }
@@ -603,6 +657,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       const bridge = nativeBridge();
       if (!bridge?.gitDiff) return;
       const key = normalizePathKey(rawPath, activeRoot);
+      const epoch = gitMetaEpochRef.current;
       let shouldFetch = false;
       patchPanelUi((prev) => {
         if (prev.gitDiffsByPath[key] || prev.loadingGitDiffPaths[key]) return prev;
@@ -615,6 +670,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       if (!shouldFetch) return;
       try {
         const res = await bridge.gitDiff(sessionId, key);
+        if (activeSessionIdRef.current !== sessionId || epoch !== gitMetaEpochRef.current) return;
         const match = res?.files?.find(
           (f) => normalizePathKey(f.path, activeRoot) === key
         );
@@ -635,6 +691,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
           };
         });
       } catch {
+        if (activeSessionIdRef.current !== sessionId || epoch !== gitMetaEpochRef.current) return;
         patchPanelUi((prev) => {
           const nextLoading = { ...prev.loadingGitDiffPaths };
           delete nextLoading[key];
@@ -659,6 +716,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
       if (!bridge?.stopProcess) return;
       await bridge.stopProcess(procId, sessionId).catch(() => undefined);
       const procs = (await bridge.listProcesses?.(sessionId).catch(() => [])) ?? [];
+      if (activeSessionIdRef.current !== sessionId) return;
       patchPanelUi({ processes: Array.isArray(procs) ? procs : [] });
     },
     [sessionId, patchPanelUi]
@@ -778,14 +836,22 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   }, []);
 
   const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented) return;
     const isMod = e.ctrlKey || e.metaKey;
+    const target = e.target as HTMLElement | null;
+    if (isMod && target?.closest?.('.xterm')) return;
     if (isMod && e.key.toLowerCase() === 'p') {
       e.preventDefault();
       e.stopPropagation();
       toggleQuickOpen();
       return;
     }
-    if (isMod && e.key.toLowerCase() === 'w' && activeTab.kind !== 'overview') {
+    if (
+      isMod &&
+      e.key.toLowerCase() === 'w' &&
+      activeTab.kind !== 'overview' &&
+      activeTab.kind !== 'terminal'
+    ) {
       e.preventDefault();
       e.stopPropagation();
       handleCloseTab(activeTab);
@@ -801,6 +867,9 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
     if (e.key === 'Delete' && tab.kind !== 'overview') {
       e.preventDefault();
       handleCloseTab(tab);
+      requestAnimationFrame(() => {
+        tabStripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      });
       return;
     }
     if (tabs.length <= 1) return;
@@ -920,6 +989,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
             onPointerMove={movePanelResize}
             onPointerUp={endPanelResize}
             onPointerCancel={endPanelResize}
+            onLostPointerCapture={endPanelResize}
             onDoubleClick={() => applyPanelWidth(WORKSPACE_PANEL_DEFAULT_WIDTH)}
             onKeyDown={keyPanelResize}
             className="group absolute left-0 top-0 bottom-0 z-20 hidden md:flex w-2.5 -translate-x-1/2 cursor-col-resize touch-none items-center justify-center focus:outline-none"
@@ -1256,7 +1326,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                         className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[11.5px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
                       >
                         <Terminal size={13.5} className="text-[var(--color-text-tertiary)] shrink-0" />
-                        <span className="flex-1">New terminal</span>
+                        <span className="flex-1">Open terminal</span>
                       </button>
                     )}
                     {activeTab.kind !== 'overview' && (
@@ -1388,6 +1458,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
         <div className="flex-1 min-h-0 flex flex-col">
           {activeTab.kind === 'overview' && (
             <OverviewLauncherView
+              key={sessionId}
               files={files}
               changesCount={unifiedChanges.length}
               processes={panelUi.processes}
@@ -1402,6 +1473,8 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
           {activeTab.kind === 'review' && (
             <OverviewReviewView
+              key={sessionId}
+              sessionId={sessionId}
               changes={unifiedChanges}
               loadingDiffPaths={panelUi.loadingGitDiffPaths}
               hasFileInTree={hasFileInTree}
@@ -1538,6 +1611,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                           depth={0}
                           selectedPath={selectedPath}
                           changesByPath={changesByPath}
+                          activeRoot={activeRoot}
                           forceOpen={Boolean(searchQuery.trim())}
                           expandSignal={treeExpandSignal}
                           onSelect={(path) => handleOpenFileTab(path, 'source')}
@@ -1552,6 +1626,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
           {activeTab.kind === 'terminal' && (
             <OverviewTerminalView
+              key={`${sessionId}:${activeTab.id}`}
               sessionId={sessionId}
               initialProcessId={activeTab.processId}
               processes={panelUi.processes}
@@ -1563,14 +1638,19 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
           {activeTab.kind === 'file' && activeTab.path && (
             <UnifiedFileViewer
+              key={`${sessionId}:${activeTab.id}`}
               sessionId={sessionId}
               path={activeTab.path}
-              content={selectedContent}
-              isBinary={selectedIsBinary}
-              isLoading={isFileLoading}
+              content={isActiveFileSelected ? selectedContent : null}
+              isBinary={isActiveFileSelected ? selectedIsBinary : false}
+              isLoading={
+                isActiveFileSelected
+                  ? isFileLoading
+                  : !missingFileTabIds.has(activeTab.id) && !error
+              }
               previewVersion={filesVersion}
               initialView={activeTab.initialView}
-              fileChange={selectedFileChange}
+              fileChange={activeFileChange}
               isDiffLoading={Boolean(
                 panelUi.loadingGitDiffPaths[normalizePathKey(activeTab.path, activeRoot)]
               )}
@@ -1585,11 +1665,13 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               }}
               isFullscreen={isFullscreen}
               onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+              onRefresh={() => void openFile(activeTab.path!)}
             />
           )}
 
           {activeTab.kind === 'artifact' && activeTab.artifact && (
             <UnifiedInlineArtifactViewer
+              key={`${sessionId}:${activeTab.id}`}
               artifact={activeTab.artifact}
               isFullscreen={isFullscreen}
               onToggleFullscreen={() => setIsFullscreen((v) => !v)}
@@ -1598,6 +1680,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
           {activeTab.kind === 'preview' && activeTab.previewUrl && (
             <UnifiedLivePreviewViewer
+              key={`${sessionId}:${activeTab.id}`}
               url={activeTab.previewUrl}
               isFullscreen={isFullscreen}
               onToggleFullscreen={() => setIsFullscreen((v) => !v)}
@@ -1606,6 +1689,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
 
           {activeTab.kind === 'subagent' && activeTab.subAgent && (
             <OverviewSubAgentView
+              key={`${sessionId}:${activeTab.id}`}
               sessionId={sessionId}
               batchId={activeTab.subAgent.batchId}
               agentId={activeTab.subAgent.id}

@@ -172,10 +172,9 @@ pub fn is_allowed_tool_for_kind(kind: SubAgentKind, name: &str, allow_commands: 
             if name == "delegate_task" {
                 return false;
             }
-            if !allow_commands && matches!(name, "run_command" | "manage_process") {
-                return false;
-            }
-            true
+            general_tool_definitions(allow_commands)
+                .iter()
+                .any(|t| t.name == name)
         }
     }
 }
@@ -216,9 +215,22 @@ fn status_label(status: SubAgentStatus) -> &'static str {
     }
 }
 
+fn total_report_budget(context_window: Option<u64>) -> usize {
+    let Some(window) = context_window.filter(|&w| w > 0) else {
+        return MAX_TOTAL_REPORT_CHARS;
+    };
+    (window as usize)
+        .saturating_mul(2)
+        .clamp(4_000, MAX_TOTAL_REPORT_CHARS)
+}
+
 pub fn format_subtask_summaries(results: &[SubTaskResult]) -> String {
+    format_subtask_summaries_with_budget(results, MAX_TOTAL_REPORT_CHARS)
+}
+
+fn format_subtask_summaries_with_budget(results: &[SubTaskResult], total_budget: usize) -> String {
     let mut blocks = Vec::with_capacity(results.len());
-    let mut budget = MAX_TOTAL_REPORT_CHARS;
+    let mut budget = total_budget;
     for r in results {
         let raw_body = if !r.summary.trim().is_empty() {
             r.summary.trim()
@@ -469,14 +481,11 @@ fn assign_task_ids(specs: &[SubTaskSpec]) -> Vec<String> {
     let mut used: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(specs.len());
     for (idx, spec) in specs.iter().enumerate() {
-        let base = spec
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("agent-{}", idx + 1));
-        let id = if used.insert(base.clone()) {
+        let (base, is_explicit) = match spec.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => (id.to_string(), true),
+            None => (format!("agent-{}", idx + 1), false),
+        };
+        let id = if (is_explicit || !reserved.contains(&base)) && used.insert(base.clone()) {
             base
         } else {
             let mut n = idx + 1;
@@ -548,8 +557,47 @@ pub async fn run_delegated_tasks(
         task_metas.push((meta, spec));
     }
 
-    // Emit all running states upfront so the UI displays every parallel sub-agent immediately.
     let pinned_route = pin_route_to_primary(ctx.route);
+    if ctx.cancel.is_cancelled() {
+        let mut results = Vec::with_capacity(batch_total);
+        for (meta, _) in task_metas {
+            emit_subagent_event(
+                ctx.app,
+                ctx.turn_id,
+                ctx.session_id,
+                ctx.batch_id,
+                batch_total,
+                &meta,
+                &pinned_route,
+                ctx.reasoning,
+                SubAgentStatus::Cancelled,
+                None,
+                Some("Cancelled before start.".to_string()),
+                None,
+                0,
+                0,
+            );
+            results.push(SubTaskResult {
+                task_id: meta.task_id,
+                kind: meta.kind,
+                label: meta.label,
+                task: meta.task,
+                status: SubAgentStatus::Cancelled,
+                summary: "Cancelled before start.".to_string(),
+                error: None,
+                tool_calls: 0,
+                steps: 0,
+            });
+        }
+        return ToolExecutionResult {
+            text: format_subtask_summaries(&results),
+            is_error: false,
+            ui_summary: Some(format!("{batch_total}/{batch_total} sub-agent(s) cancelled")),
+            ..Default::default()
+        };
+    }
+
+    // Emit all running states upfront so the UI displays every parallel sub-agent immediately.
     for (meta, _) in &task_metas {
         emit_subagent_event(
             ctx.app,
@@ -603,6 +651,8 @@ pub async fn run_delegated_tasks(
         let cancel = ctx.cancel.clone();
         let meta_for_map = meta.clone();
 
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(SUBAGENT_TIMEOUT_SECS);
         let abort_handle = join_set.spawn(async move {
             let idx = meta.idx;
             let result = run_single_subtask(
@@ -631,6 +681,7 @@ pub async fn run_delegated_tasks(
                     allow_commands,
                     allow_external,
                     cancel: &cancel,
+                    deadline,
                 },
             )
             .await;
@@ -732,8 +783,9 @@ pub async fn run_delegated_tasks(
     let all_failed = completed == 0 && cancelled < results.len();
     let all_cancelled = completed == 0 && !results.is_empty() && cancelled == results.len();
 
+    let report_budget = total_report_budget(pinned_route.context_window);
     ToolExecutionResult {
-        text: format_subtask_summaries(&results),
+        text: format_subtask_summaries_with_budget(&results, report_budget),
         is_error: all_failed,
         ui_summary: Some(if all_cancelled {
             format!("{cancelled}/{batch_total} sub-agent(s) cancelled")
@@ -769,6 +821,7 @@ struct SingleSubtaskParams<'a> {
     allow_commands: bool,
     allow_external: bool,
     cancel: &'a CancellationToken,
+    deadline: tokio::time::Instant,
 }
 
 async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
@@ -792,7 +845,7 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
 
     let mut steps = 0usize;
     let mut tool_calls_used = 0usize;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(SUBAGENT_TIMEOUT_SECS);
+    let deadline = params.deadline;
 
     loop {
         if params.cancel.is_cancelled() {
@@ -808,7 +861,7 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
                 steps,
             };
         }
-        if std::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             return SubTaskResult {
                 task_id: params.meta.task_id.clone(),
                 kind: params.meta.kind,
@@ -969,18 +1022,21 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
             (None, None)
         };
 
-        let assistant_res = stream_completion(StreamCompletionParams {
-            client: params.client,
-            primary_route: params.route,
-            system_prompt: params.system_prompt,
-            messages: &messages,
-            tools: params.tools,
-            reasoning: params.reasoning,
-            session_id: Some(params.sub_session_id),
-            enable_cache: true,
-            tx: tx.as_ref(),
-            cancel: params.cancel,
-        })
+        let assistant_timeout = tokio::time::timeout_at(
+            deadline,
+            stream_completion(StreamCompletionParams {
+                client: params.client,
+                primary_route: params.route,
+                system_prompt: params.system_prompt,
+                messages: &messages,
+                tools: params.tools,
+                reasoning: params.reasoning,
+                session_id: Some(params.sub_session_id),
+                enable_cache: true,
+                tx: tx.as_ref(),
+                cancel: params.cancel,
+            }),
+        )
         .await;
 
         drop(tx);
@@ -988,25 +1044,37 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
             let _ = handle.await;
         }
 
-        let assistant = match assistant_res {
-            Ok(msg) => msg,
-            Err(e) => {
-                let status = if params.cancel.is_cancelled() {
-                    SubAgentStatus::Cancelled
+        let make_result = |status: SubAgentStatus,
+                           summary: String,
+                           error: Option<String>,
+                           tool_calls: usize| SubTaskResult {
+            task_id: params.meta.task_id.clone(),
+            kind: params.meta.kind,
+            label: params.meta.label.clone(),
+            task: params.meta.task.clone(),
+            status,
+            summary,
+            error,
+            tool_calls,
+            steps,
+        };
+
+        let assistant = match assistant_timeout {
+            Ok(Ok(msg)) => msg,
+            Ok(Err(e)) => {
+                return if params.cancel.is_cancelled() {
+                    make_result(SubAgentStatus::Cancelled, "Cancelled before completion.".to_string(), None, tool_calls_used)
                 } else {
-                    SubAgentStatus::Failed
+                    make_result(SubAgentStatus::Failed, String::new(), Some(e.message), tool_calls_used)
                 };
-                return SubTaskResult {
-                    task_id: params.meta.task_id.clone(),
-                    kind: params.meta.kind,
-                    label: params.meta.label.clone(),
-                    task: params.meta.task.clone(),
-                    status,
-                    summary: String::new(),
-                    error: Some(e.message),
-                    tool_calls: tool_calls_used,
-                    steps,
-                };
+            }
+            Err(_) => {
+                return make_result(
+                    SubAgentStatus::Failed,
+                    String::new(),
+                    Some(format!("Sub-agent exceeded its {SUBAGENT_TIMEOUT_SECS}s time budget after {steps} step(s).")),
+                    tool_calls_used,
+                );
             }
         };
 
@@ -1038,36 +1106,17 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
 
         if pending_calls.is_empty() {
             let trimmed = final_text.trim();
-            return SubTaskResult {
-                task_id: params.meta.task_id.clone(),
-                kind: params.meta.kind,
-                label: params.meta.label.clone(),
-                task: params.meta.task.clone(),
-                status: SubAgentStatus::Completed,
-                summary: if trimmed.is_empty() {
-                    "(empty report)".to_string()
-                } else {
-                    trimmed.to_string()
-                },
-                error: None,
-                tool_calls: tool_calls_used,
-                steps,
-            };
+            return make_result(
+                SubAgentStatus::Completed,
+                if trimmed.is_empty() { "(empty report)".to_string() } else { trimmed.to_string() },
+                None,
+                tool_calls_used,
+            );
         }
 
         for (call_id, raw_name, raw_args, raw_args_str) in pending_calls {
             if params.cancel.is_cancelled() {
-                return SubTaskResult {
-                    task_id: params.meta.task_id.clone(),
-                    kind: params.meta.kind,
-                    label: params.meta.label.clone(),
-                    task: params.meta.task.clone(),
-                    status: SubAgentStatus::Cancelled,
-                    summary: "Cancelled before completion.".to_string(),
-                    error: None,
-                    tool_calls: tool_calls_used,
-                    steps,
-                };
+                return make_result(SubAgentStatus::Cancelled, "Cancelled before completion.".to_string(), None, tool_calls_used);
             }
 
             let (name, arguments) =
@@ -1107,7 +1156,35 @@ async fn run_single_subtask(params: SingleSubtaskParams<'_>) -> SubTaskResult {
                 },
             );
 
-            let result = execute_subagent_tool(&params, &name, &arguments).await;
+            let result = match tokio::time::timeout_at(
+                deadline,
+                execute_subagent_tool(&params, &name, &arguments),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => {
+                    let msg = format!(
+                        "Sub-agent exceeded its {SUBAGENT_TIMEOUT_SECS}s time budget during '{name}'."
+                    );
+                    emit_subagent_trace_event(
+                        params.app,
+                        params.turn_id,
+                        params.parent_session_id,
+                        params.batch_id,
+                        &params.meta.task_id,
+                        SubAgentTraceEvent::Tool {
+                            tool_id: call_id,
+                            name,
+                            args: Some(arguments),
+                            output: msg.clone(),
+                            status: "error".to_string(),
+                            step: steps,
+                        },
+                    );
+                    return make_result(SubAgentStatus::Failed, String::new(), Some(msg), tool_calls_used);
+                }
+            };
 
             emit_subagent_trace_event(
                 params.app,
@@ -1194,6 +1271,7 @@ async fn execute_subagent_tool(
                 PermissionCheckResult::Allowed { allow_external } => allow_external,
             }
         }
+        (SubAgentKind::Explorer, _) => false,
         _ => params.allow_external,
     };
 
@@ -1662,5 +1740,125 @@ mod tests {
         let third = result.text.find("[third]").unwrap();
         assert!(first < second && second < third);
         assert_eq!(result.text.matches("report body").count(), 3);
+    }
+
+    #[test]
+    fn auto_generated_ids_never_steal_explicit_ids() {
+        let specs = vec![
+            SubTaskSpec {
+                id: None,
+                kind: None,
+                label: None,
+                task: "auto".to_string(),
+                focus_paths: None,
+            },
+            SubTaskSpec {
+                id: Some("agent-1".to_string()),
+                kind: None,
+                label: None,
+                task: "explicit".to_string(),
+                focus_paths: None,
+            },
+        ];
+        let ids = assign_task_ids(&specs);
+        assert_ne!(ids[0], "agent-1");
+        assert_eq!(ids[1], "agent-1");
+    }
+
+    #[test]
+    fn general_rejects_mcp_and_unknown_tools() {
+        assert!(!is_allowed_tool_for_kind(SubAgentKind::General, "mcp__srv__tool", true));
+        assert!(!is_allowed_tool_for_kind(SubAgentKind::General, "nonexistent_tool", true));
+        assert!(is_allowed_tool_for_kind(SubAgentKind::General, "doctor", false));
+        assert!(is_allowed_tool_for_kind(SubAgentKind::General, "memory_search", false));
+    }
+
+    #[test]
+    fn total_report_budget_scales_with_context_window() {
+        assert_eq!(total_report_budget(None), MAX_TOTAL_REPORT_CHARS);
+        assert_eq!(total_report_budget(Some(200_000)), MAX_TOTAL_REPORT_CHARS);
+        assert_eq!(total_report_budget(Some(32_000)), 64_000);
+        assert_eq!(total_report_budget(Some(1_000)), 4_000);
+    }
+
+    #[tokio::test]
+    async fn run_single_subtask_enforces_deadline_during_stream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((_sock, _)) = listener.accept().await {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+
+        let route = ByokRoute {
+            provider: "openai".to_string(),
+            api_key: "sk-test".to_string(),
+            model: "test-model".to_string(),
+            open_router_tag: None,
+            chat_endpoint: Some(format!("http://{addr}/v1/chat/completions")),
+            schema: Some(super::super::types::ByokSchema::Openai),
+            custom_headers: None,
+            supports_reasoning: Some(false),
+            supports_images: Some(false),
+            context_window: Some(128_000),
+            fallback_routes: vec![],
+        };
+        let meta = TaskMeta {
+            idx: 0,
+            task_id: "slow".to_string(),
+            kind: SubAgentKind::Explorer,
+            label: "Slow".to_string(),
+            task: "hang".to_string(),
+        };
+        let spec = SubTaskSpec {
+            id: Some("slow".to_string()),
+            kind: Some(SubAgentKind::Explorer),
+            label: Some("Slow".to_string()),
+            task: "hang".to_string(),
+            focus_paths: None,
+        };
+        let client = reqwest::Client::new();
+        let barrier = Arc::new(RwLock::new(()));
+        let cancel = CancellationToken::new();
+        let tool_bridge = ToolBridge::new();
+        let process_mgr = ProcessManager::new();
+        let browser_mgr = BrowserManager::new();
+        let ownership = PathOwnership::new();
+        let tools = read_only_tool_definitions();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(150);
+
+        let res = run_single_subtask(SingleSubtaskParams {
+            app: None,
+            turn_id: "t1",
+            parent_session_id: "s1",
+            sub_session_id: "s1:sub:b1:slow",
+            batch_id: "b1",
+            batch_total: 1,
+            meta: &meta,
+            spec,
+            client: &client,
+            route: &route,
+            reasoning: ReasoningLevel::Off,
+            system_prompt: "test",
+            tools: &tools,
+            permission_gate: None,
+            permission_mode: PermissionMode::Auto,
+            tool_bridge: &tool_bridge,
+            process_mgr: &process_mgr,
+            browser_mgr: &browser_mgr,
+            path_ownership: &ownership,
+            workspace_barrier: &barrier,
+            workspace_root: None,
+            allow_commands: false,
+            allow_external: false,
+            cancel: &cancel,
+            deadline,
+        })
+        .await;
+
+        server.abort();
+        assert_eq!(res.status, SubAgentStatus::Failed);
+        assert!(res.error.as_deref().unwrap_or("").contains("time budget"));
     }
 }

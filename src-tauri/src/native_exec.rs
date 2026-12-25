@@ -126,6 +126,7 @@ struct ManagedProcess {
     char_count: usize,
     localhost_urls: Vec<String>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
+    kill_notify: Arc<tokio::sync::Notify>,
 }
 
 impl ManagedProcess {
@@ -168,19 +169,26 @@ impl NativeProcessManager {
         };
         let mut tasks = tokio::task::JoinSet::new();
         for proc_arc in entries {
-            let (pid, stdin_arc) = {
+            let (pid, stdin_arc, kill_notify) = {
                 let mut proc = proc_arc.lock().await;
                 if proc.session_id == session_id && proc.status == "running" {
                     proc.status = "killed".to_string();
                     proc.ended_at = Some(now_epoch_ms());
-                    (proc.pid, Some(Arc::clone(&proc.stdin)))
+                    (
+                        proc.pid,
+                        Some(Arc::clone(&proc.stdin)),
+                        Some(Arc::clone(&proc.kill_notify)),
+                    )
                 } else {
-                    (None, None)
+                    (None, None, None)
                 }
             };
-            if pid.is_some() || stdin_arc.is_some() {
+            if pid.is_some() || stdin_arc.is_some() || kill_notify.is_some() {
                 tasks.spawn(async move {
                     kill_process_tree(pid).await;
+                    if let Some(n) = kill_notify {
+                        n.notify_one();
+                    }
                     if let Some(s) = stdin_arc {
                         if let Ok(mut g) =
                             tokio::time::timeout(Duration::from_millis(200), s.lock()).await
@@ -215,18 +223,25 @@ impl NativeProcessManager {
         };
         let mut tasks = tokio::task::JoinSet::new();
         for proc_arc in entries {
-            let (pid, stdin_arc) = {
+            let (pid, stdin_arc, kill_notify) = {
                 let mut proc = proc_arc.lock().await;
                 if proc.status == "running" {
                     proc.status = "killed".to_string();
-                    (proc.pid, Some(Arc::clone(&proc.stdin)))
+                    (
+                        proc.pid,
+                        Some(Arc::clone(&proc.stdin)),
+                        Some(Arc::clone(&proc.kill_notify)),
+                    )
                 } else {
-                    (None, None)
+                    (None, None, None)
                 }
             };
-            if pid.is_some() || stdin_arc.is_some() {
+            if pid.is_some() || stdin_arc.is_some() || kill_notify.is_some() {
                 tasks.spawn(async move {
                     kill_process_tree(pid).await;
+                    if let Some(n) = kill_notify {
+                        n.notify_one();
+                    }
                     if let Some(s) = stdin_arc {
                         if let Ok(mut g) =
                             tokio::time::timeout(Duration::from_millis(200), s.lock()).await
@@ -404,12 +419,14 @@ fn decode_clixml_string(raw: &str) -> String {
             }
         }
         if bytes[i] == b'_' && i + 7 <= bytes.len() && bytes[i + 1] == b'x' && bytes[i + 6] == b'_' {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
-                if let Ok(code) = u32::from_str_radix(hex, 16) {
-                    if let Some(ch) = char::from_u32(code) {
-                        out.push(ch);
-                        i += 7;
-                        continue;
+            if bytes[i + 2..i + 6].iter().all(|b| b.is_ascii_hexdigit()) {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
+                    if let Ok(code) = u32::from_str_radix(hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 7;
+                            continue;
+                        }
                     }
                 }
             }
@@ -566,9 +583,25 @@ fn push_process_output(proc: &mut ManagedProcess, piece: &str) {
     if piece.is_empty() {
         return;
     }
-    let has_clixml = piece.contains("#< CLIXML") || proc.output.contains("#< CLIXML");
-    if !has_clixml && proc.output.len() + piece.len() <= MAX_BG_BUFFER_BYTES {
-        let prev_len = proc.output.len();
+    let prev_len = proc.output.len();
+    let mut seam_start = prev_len.saturating_sub(16);
+    while !proc.output.is_char_boundary(seam_start) && seam_start > 0 {
+        seam_start -= 1;
+    }
+    let piece_head_end = {
+        let mut end = piece.len().min(16);
+        while !piece.is_char_boundary(end) && end < piece.len() {
+            end += 1;
+        }
+        end
+    };
+    let seam_has_clixml = if prev_len > 0 && proc.output[seam_start..].contains('#') {
+        format!("{}{}", &proc.output[seam_start..], &piece[..piece_head_end]).contains("#< CLIXML")
+    } else {
+        false
+    };
+    let has_clixml = piece.contains("#< CLIXML") || seam_has_clixml || proc.output.contains("#< CLIXML");
+    if !has_clixml && prev_len + piece.len() <= MAX_BG_BUFFER_BYTES {
         proc.output.push_str(piece);
         proc.char_count += piece.chars().count();
         let mut scan_start = prev_len.saturating_sub(256);
@@ -591,7 +624,8 @@ fn push_process_output(proc: &mut ManagedProcess, piece: &str) {
         MAX_BG_BUFFER_BYTES,
         KEEP_BG_BUFFER_BYTES,
     );
-    if has_clixml {
+    // Avoid rescanning the full buffer on every chunk while a CLIXML block is still incomplete.
+    if has_clixml && (piece.contains("</Objs>") || proc.output.contains("</Objs>")) {
         let stripped = strip_cli_xml(&proc.output);
         if let Cow::Owned(owned) = stripped {
             proc.output = owned;
@@ -649,6 +683,20 @@ fn insert_process_with_eviction(
     Ok(())
 }
 
+pub(crate) fn exit_status_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    -1
+}
+
 pub(crate) async fn kill_process_tree(pid: Option<u32>) {
     let Some(pid) = pid else {
         return;
@@ -700,10 +748,6 @@ pub async fn native_process_open_terminal(
                 .to_string(),
         );
     }
-    {
-        let mut map = processes.processes.lock().await;
-        ensure_bg_process_capacity(&mut map)?;
-    }
     let base = PathBuf::from(&res.workspace.root);
     let default_cwd = tokio::fs::canonicalize(&base)
         .await
@@ -714,16 +758,33 @@ pub async fn native_process_open_terminal(
         _ => default_cwd.clone(),
     };
     assert_workspace_access(&default_cwd, &exec_cwd, false)?;
-    if !tokio::fs::try_exists(&exec_cwd).await.unwrap_or(false) {
-        return Err(format!(
-            "Working directory does not exist: {}",
-            exec_cwd.display()
-        ));
+    match tokio::fs::metadata(&exec_cwd).await {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Working directory is not a folder: {}",
+                exec_cwd.display()
+            ));
+        }
+        Err(_) => {
+            return Err(format!(
+                "Working directory does not exist: {}",
+                exec_cwd.display()
+            ));
+        }
     }
 
-    // One interactive shell per chat: opening the terminal again must reattach
-    // to the running shell instead of spawning another one.
+    // One interactive shell per chat: reattach only when the running shell is
+    // still inside this workspace (or matches an explicit cwd), before capacity check.
+    let explicit_cwd = cwd.as_deref().is_some_and(|c| !c.trim().is_empty());
     let exec_cwd_str = exec_cwd.to_string_lossy().into_owned();
+    let cwd_matches = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
     {
         let map = processes.processes.lock().await;
         let mut fallback: Option<NativeProcessInfo> = None;
@@ -734,10 +795,13 @@ pub async fn native_process_open_terminal(
                 && p.process_id.starts_with("term_")
             {
                 let info = p.to_info();
-                if p.cwd == exec_cwd_str {
+                if cwd_matches(&p.cwd, &exec_cwd_str) {
                     return Ok(info);
                 }
-                if fallback.is_none() {
+                if !explicit_cwd
+                    && assert_workspace_access(&default_cwd, Path::new(&p.cwd), false).is_ok()
+                    && fallback.is_none()
+                {
                     fallback = Some(info);
                 }
             }
@@ -745,6 +809,10 @@ pub async fn native_process_open_terminal(
         if let Some(info) = fallback {
             return Ok(info);
         }
+    }
+    {
+        let mut map = processes.processes.lock().await;
+        ensure_bg_process_capacity(&mut map)?;
     }
 
     let process_id = format!("term_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -805,6 +873,7 @@ pub async fn native_process_open_terminal(
 
     let banner_chars = banner.chars().count();
     let banner_urls = extract_localhost_urls(&banner);
+    let kill_notify = Arc::new(tokio::sync::Notify::new());
     let proc_arc = Arc::new(Mutex::new(ManagedProcess {
         process_id: process_id.clone(),
         session_id,
@@ -819,6 +888,7 @@ pub async fn native_process_open_terminal(
         char_count: banner_chars,
         localhost_urls: banner_urls,
         stdin: Arc::new(Mutex::new(stdin)),
+        kill_notify: Arc::clone(&kill_notify),
     }));
 
     {
@@ -905,9 +975,16 @@ pub async fn native_process_open_terminal(
 
     let app_wait = app.clone();
     let proc_wait = Arc::clone(&proc_arc);
-    let processes_map = Arc::clone(&processes.processes);
     tokio::spawn(async move {
-        let status_res = child.wait().await;
+        let status_res = tokio::select! {
+            res = child.wait() => res,
+            _ = kill_notify.notified() => {
+                let _ = child.kill().await;
+                tokio::time::timeout(Duration::from_millis(500), child.wait())
+                    .await
+                    .unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "wait timed out")))
+            }
+        };
         if tokio::time::timeout(Duration::from_millis(500), &mut out_task)
             .await
             .is_err()
@@ -927,18 +1004,15 @@ pub async fn native_process_open_terminal(
                 p.status = "exited".to_string();
             }
             p.exit_code = match status_res {
-                Ok(s) => s.code().or(p.exit_code).or(Some(0)),
+                Ok(s) => Some(exit_status_code(s)),
                 Err(_) => p.exit_code.or(Some(1)),
             };
             p.ended_at = Some(now_epoch_ms());
             (p.to_info(), Arc::clone(&p.stdin))
         };
         *stdin_arc.lock().await = None;
-        let is_terminal = info.process_id.starts_with("term_");
-        let finished_id = info.process_id.clone();
-        if is_terminal {
-            processes_map.lock().await.remove(&finished_id);
-        }
+        // Keep exited term_ entries until evicted or session-cleaned so readers
+        // reacting to native:process:updated can fetch final output.
         let _ = app_wait.emit("native:process:updated", info);
     });
 
@@ -1091,7 +1165,7 @@ pub async fn native_process_stop(
         return Ok(false);
     };
 
-    let (was_running, pid, info_opt, stdin_arc) = {
+    let (was_running, pid, info_opt, stdin_arc, kill_notify) = {
         let mut p = proc_arc.lock().await;
         if let Some(ref sid) = session_id {
             if !sid.is_empty() && &p.session_id != sid {
@@ -1103,21 +1177,27 @@ pub async fn native_process_stop(
         if p.status == "running" {
             p.status = "killed".to_string();
             p.ended_at = Some(now_epoch_ms());
-            (true, p.pid, Some(p.to_info()), Some(Arc::clone(&p.stdin)))
+            (
+                true,
+                p.pid,
+                Some(p.to_info()),
+                Some(Arc::clone(&p.stdin)),
+                Some(Arc::clone(&p.kill_notify)),
+            )
         } else {
-            (false, None, None, None)
+            (false, None, None, None, None)
         }
     };
 
     if was_running {
         kill_process_tree(pid).await;
+        if let Some(n) = kill_notify {
+            n.notify_one();
+        }
         if let Some(s) = stdin_arc {
             if let Ok(mut g) = tokio::time::timeout(Duration::from_millis(200), s.lock()).await {
                 *g = None;
             }
-        }
-        if process_id.starts_with("term_") {
-            processes.processes.lock().await.remove(&process_id);
         }
         if let Some(info) = info_opt {
             let _ = app.emit("native:process:updated", info);
@@ -1175,5 +1255,34 @@ mod tests {
         append_and_cap_buffer(&mut buf, "🚀".repeat(20).as_str(), 40, 20);
         assert!(buf.len() <= 24);
         assert!(buf.chars().all(|c| c == '🚀'));
+    }
+
+    #[test]
+    fn decode_clixml_rejects_signed_hex_and_handles_split_marker() {
+        assert_eq!(decode_clixml_string("_x+00A_"), "_x+00A_");
+        assert_eq!(decode_clixml_string("_x000D__x000A_"), "\r\n");
+
+        let mut proc = ManagedProcess {
+            process_id: "term_test".to_string(),
+            session_id: "s1".to_string(),
+            command: "pwsh".to_string(),
+            cwd: ".".to_string(),
+            pid: None,
+            status: "running".to_string(),
+            exit_code: None,
+            started_at: 0,
+            ended_at: None,
+            output: String::new(),
+            char_count: 0,
+            localhost_urls: Vec::new(),
+            stdin: Arc::new(Mutex::new(None)),
+            kill_notify: Arc::new(tokio::sync::Notify::new()),
+        };
+        push_process_output(&mut proc, "before #< CLI");
+        push_process_output(&mut proc, "XML\n<Objs><S S=\"Error\">err</S></Objs>\nafter");
+        assert!(!proc.output.contains("CLIXML"));
+        assert!(proc.output.contains("before err"));
+        assert!(proc.output.contains("after"));
+        assert_eq!(proc.char_count, proc.output.chars().count());
     }
 }

@@ -225,29 +225,38 @@ export const useChatStore = create<ChatStore>()(
 
       queuedMessages: {},
       enqueueQueuedMessage: (sessionId, message) => {
-        if (!sessionId) return;
-        set((state) => ({
-          queuedMessages: {
-            ...state.queuedMessages,
-            [sessionId]: [...(state.queuedMessages[sessionId] ?? []), message],
-          },
-        }));
+        if (!sessionId || !message?.id) return;
+        set((state) => {
+          const current = state.queuedMessages[sessionId] ?? [];
+          if (current.some((entry) => entry.id === message.id)) return state;
+          return {
+            queuedMessages: {
+              ...state.queuedMessages,
+              [sessionId]: [...current, message],
+            },
+          };
+        });
       },
       removeQueuedMessage: (sessionId, messageId) =>
         set((state) => {
+          if (!sessionId) return state;
           const current = state.queuedMessages[sessionId];
           if (!current) return state;
           const next = current.filter((message) => message.id !== messageId);
+          if (next.length === current.length) return state;
           const queuedMessages = { ...state.queuedMessages };
           if (next.length > 0) queuedMessages[sessionId] = next;
           else delete queuedMessages[sessionId];
           return { queuedMessages };
         }),
       dequeueQueuedMessage: (sessionId) => {
-        const current = get().queuedMessages[sessionId];
-        if (!current?.length) return undefined;
-        const [next, ...rest] = current;
+        if (!sessionId) return undefined;
+        let next: ChatMessage | undefined;
         set((state) => {
+          const current = state.queuedMessages[sessionId];
+          if (!current?.length) return state;
+          next = current[0];
+          const rest = current.slice(1);
           const queuedMessages = { ...state.queuedMessages };
           if (rest.length > 0) queuedMessages[sessionId] = rest;
           else delete queuedMessages[sessionId];
@@ -257,7 +266,7 @@ export const useChatStore = create<ChatStore>()(
       },
       clearQueuedMessages: (sessionId) =>
         set((state) => {
-          if (!state.queuedMessages[sessionId]) return state;
+          if (!sessionId || !state.queuedMessages[sessionId]) return state;
           const queuedMessages = { ...state.queuedMessages };
           delete queuedMessages[sessionId];
           return { queuedMessages };

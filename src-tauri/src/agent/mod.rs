@@ -143,12 +143,28 @@ pub async fn agent_run_turn(
     turn_id: String,
     input: PiTurnInput,
 ) -> Result<(), String> {
-    let storage = state.get_or_open_session(&app, &input.session_id).await?;
     let cancel = CancellationToken::new();
     let pending_id = state
         .coordinator
         .register_pending(&input.session_id, &turn_id, cancel.clone())
         .await;
+    let storage = match state.get_or_open_session(&app, &input.session_id).await {
+        Ok(s) => s,
+        Err(e) => {
+            state
+                .coordinator
+                .unregister_pending(&input.session_id, pending_id)
+                .await;
+            return Err(e);
+        }
+    };
+    if cancel.is_cancelled() {
+        state
+            .coordinator
+            .unregister_pending(&input.session_id, pending_id)
+            .await;
+        return Err("The agent run was stopped.".to_string());
+    }
     let http_client = state.http_client.clone();
     let coordinator = Arc::clone(&state.coordinator);
     let permission_gate = Arc::clone(&state.permission_gate);
@@ -222,6 +238,7 @@ fn emit_context_usage(
         "agent:context:usage",
         &ContextUsageEvent {
             session_id: session_id.to_string(),
+            turn_id: None,
             mode: "agent".to_string(),
             window_tokens,
             compacting,
@@ -338,6 +355,9 @@ pub async fn agent_delete_session(
 ) -> Result<(), String> {
     let sid = session_id.trim();
     state.process_mgr.stop_session(sid).await;
+    app.state::<crate::native_exec::NativeProcessManager>()
+        .kill_session_processes(sid)
+        .await;
     state.coordinator.abort_and_wait(sid, 2_500).await;
     state.permission_gate.clear_session(sid).await;
     state.sessions.lock().await.remove(sid);
@@ -368,6 +388,9 @@ pub async fn agent_delete_all_sessions(
         state.permission_gate.clear_session(sid).await;
         state.sessions.lock().await.remove(sid.as_str());
     }
+    app.state::<crate::native_exec::NativeProcessManager>()
+        .kill_all()
+        .await;
     let data_dir = app
         .path()
         .app_data_dir()

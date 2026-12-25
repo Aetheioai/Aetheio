@@ -6,6 +6,8 @@ import { storageManager } from '../services/storageManager';
 import { deleteWorkspace } from '../services/workspace/workspaceService';
 import { deleteTauriAgent, deleteAllTauriAgents } from '../services/chat-engine/tauriAgent';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { useOverviewTabsStore } from '../store/useOverviewTabsStore';
+import { useSubAgentTraceStore } from '../store/useSubAgentTraceStore';
 import { useSessionDiffStore } from '../store/useSessionDiffStore';
 import { useContextUsageStore } from '../store/useContextUsageStore';
 import { useTurnStatusStore } from '../store/useTurnStatusStore';
@@ -500,6 +502,8 @@ export function useChatSessions({
       setSessions((prev) => prev.filter((s) => s.id !== id));
       clearTurnContextCache(id);
       useContextUsageStore.getState().clear(id);
+      useOverviewTabsStore.getState().resetSession(id);
+      useSubAgentTraceStore.getState().clearSession(id);
 
       let confirmed = false;
       const runDelete = async () => {
@@ -565,13 +569,30 @@ export function useChatSessions({
     [authUser, persistSessionLocally, showToast]
   );
 
+  const abortAndClearAllSessions = useCallback((extraIds?: Iterable<string>) => {
+    const chatState = useChatStore.getState();
+    const ids = new Set<string>([
+      ...sessionsRef.current.map((session) => session.id),
+      ...Object.keys(chatState.queuedMessages),
+      ...Object.keys(chatState.generatingSessionIds),
+    ]);
+    if (extraIds) {
+      for (const id of extraIds) {
+        if (id) ids.add(id);
+      }
+    }
+    for (const id of ids) {
+      chatState.clearQueuedMessages(id);
+      onAbortGeneration?.(id);
+    }
+    useChatStore.setState({ queuedMessages: {} });
+  }, [onAbortGeneration]);
+
   const handleDeleteChatHistory = useCallback(async () => {
     if (!authUser) return;
     const targetUid = authUser.uid;
 
-    if (onAbortGeneration) {
-      onAbortGeneration();
-    }
+    abortAndClearAllSessions();
     const idSet = new Set(sessionsRef.current.map((session) => session.id));
     try {
       const localSessions = await dbService.getLocalSessions(targetUid).catch(() => []);
@@ -579,6 +600,7 @@ export function useChatSessions({
         if (s?.id) idSet.add(s.id);
       }
       const deletedIds = Array.from(idSet);
+      abortAndClearAllSessions(deletedIds);
       await dbService.deleteAllSessions(targetUid);
       // Each chat has its own native agent transcript; drop them with the chats.
       await deleteAllTauriAgents(deletedIds);
@@ -588,6 +610,8 @@ export function useChatSessions({
             console.warn('[workspace] failed to delete chat workspace:', id, error);
           });
           useWorkspaceStore.getState().handleSessionDeleted(id);
+          useOverviewTabsStore.getState().resetSession(id);
+          useSubAgentTraceStore.getState().clearSession(id);
           await useLocalFolderStore.getState().detach(id).catch((error) => {
             console.warn('[native] failed to unlink folder:', error);
           });
@@ -595,6 +619,7 @@ export function useChatSessions({
           useTurnStatusStore.getState().clear(id);
         })
       );
+      useSubAgentTraceStore.getState().clearAll();
       // Free the attachment bytes too — sessions/messages are gone, so every
       // offloaded file for them is now an orphan. The orphan-aware prune keeps
       // files still referenced by other accounts' chats on shared devices.
@@ -612,14 +637,12 @@ export function useChatSessions({
       console.error('[Storage] Failed to complete chat history deletion:', error);
       showToast('Failed to delete chat history.', 'error');
     }
-  }, [authUser, showToast, onAbortGeneration, onResetMessages]);
+  }, [authUser, showToast, abortAndClearAllSessions, onResetMessages]);
 
   const handlePurgeAllData = useCallback(async () => {
     if (!authUser) return;
     const targetUid = authUser.uid;
-    if (onAbortGeneration) {
-      onAbortGeneration();
-    }
+    abortAndClearAllSessions();
     try {
       const idSet = new Set(sessionsRef.current.map((session) => session.id));
       const localSessions = await dbService.getLocalSessions(targetUid).catch(() => []);
@@ -627,6 +650,7 @@ export function useChatSessions({
         if (s?.id) idSet.add(s.id);
       }
       const deletedIds = Array.from(idSet);
+      abortAndClearAllSessions(deletedIds);
       await dbService.deleteAllSessions(targetUid);
       await deleteAllTauriAgents(deletedIds);
       await Promise.all(
@@ -635,6 +659,8 @@ export function useChatSessions({
             console.warn('[workspace] failed to delete chat workspace:', id, error);
           });
           useWorkspaceStore.getState().handleSessionDeleted(id);
+          useOverviewTabsStore.getState().resetSession(id);
+          useSubAgentTraceStore.getState().clearSession(id);
           await useLocalFolderStore.getState().detach(id).catch((error) => {
             console.warn('[native] failed to unlink folder:', error);
           });
@@ -642,6 +668,7 @@ export function useChatSessions({
           useTurnStatusStore.getState().clear(id);
         })
       );
+      useSubAgentTraceStore.getState().clearAll();
       const fileService = localFileService as typeof localFileService & {
         clearUserFiles?: (uid: string) => Promise<void>;
       };
@@ -663,7 +690,7 @@ export function useChatSessions({
       console.error('[Storage] Failed to complete data purge:', error);
       showToast('Failed to complete data purge.', 'error');
     }
-  }, [authUser, showToast, onAbortGeneration, onResetMessages]);
+  }, [authUser, showToast, abortAndClearAllSessions, onResetMessages]);
 
   return {
     activeChatId,

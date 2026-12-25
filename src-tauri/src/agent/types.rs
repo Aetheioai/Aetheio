@@ -355,6 +355,8 @@ pub struct PermissionRequestEvent {
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageEvent {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub mode: String,
     pub window_tokens: u64,
     pub compacting: bool,

@@ -68,7 +68,7 @@ export class IdbWorkspaceDriver implements WorkspaceDriver {
           size: value.bytes.byteLength,
           modifiedAt: value.modifiedAt,
         };
-        await this.metaStore.setItem(key, meta);
+        await this.metaStore.setItem(key, meta).catch(() => {});
         return {
           path: key.slice(prefix.length),
           size: meta.size,
@@ -95,18 +95,20 @@ export class IdbWorkspaceDriver implements WorkspaceDriver {
     const modifiedAt = Date.now();
     const value: StoredFile = { bytes, modifiedAt };
     const meta: StoredFileMeta = { size: bytes.byteLength, modifiedAt };
-    await Promise.all([
-      this.store.setItem(key, value),
-      this.metaStore.setItem(key, meta),
-    ]);
+    // Write payload first so a quota failure never leaves a ghost metadata entry.
+    await this.store.setItem(key, value);
+    try {
+      await this.metaStore.setItem(key, meta);
+    } catch (error) {
+      await this.store.removeItem(key).catch(() => {});
+      throw error;
+    }
   }
 
   async remove(sessionId: string, path: string): Promise<void> {
     const key = `${this.prefix(sessionId)}${path}`;
-    await Promise.all([
-      this.store.removeItem(key),
-      this.metaStore.removeItem(key),
-    ]);
+    await this.metaStore.removeItem(key);
+    await this.store.removeItem(key);
   }
 
   async deleteWorkspace(sessionId: string): Promise<void> {

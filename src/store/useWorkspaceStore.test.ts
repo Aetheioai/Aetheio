@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useWorkspaceStore } from './useWorkspaceStore';
+import { useOverviewTabsStore } from './useOverviewTabsStore';
 import { setWorkspaceDriverForTests } from '../services/workspace/workspaceService';
 import type {
   WorkspaceDriver,
@@ -457,5 +458,87 @@ describe('workspace store races', () => {
     await driver.write('s1', 'index.html', encoder.encode('<h1>v2</h1>'));
     await useWorkspaceStore.getState().refresh();
     expect(useWorkspaceStore.getState().filesVersion).toBe(v1 + 1);
+
+    useWorkspaceStore.getState().setActiveSession('s2');
+    expect(useWorkspaceStore.getState().filesVersion).toBe(0);
+  });
+
+  it('invalidates an in-flight openFile read when closeFile is called', async () => {
+    const race = useRaceDriver();
+    await race.write('s1', 'secret.txt', encoder.encode('late bytes'));
+    await activatePanel('s1');
+    race.deferReads = true;
+
+    const opening = useWorkspaceStore.getState().openFile('secret.txt');
+    await flush();
+    useWorkspaceStore.getState().closeFile();
+
+    race.pendingReads[0].resolve();
+    await flush();
+    await opening;
+
+    const state = useWorkspaceStore.getState();
+    expect(state.selectedPath).toBeNull();
+    expect(state.selectedContent).toBeNull();
+    expect(state.isFileLoading).toBe(false);
+  });
+
+  it('invalidates an in-flight openFile read when refresh drops a deleted file', async () => {
+    const race = useRaceDriver();
+    await race.write('s1', 'gone.txt', encoder.encode('ghost'));
+    await activatePanel('s1');
+    race.deferReads = true;
+
+    const opening = useWorkspaceStore.getState().openFile('gone.txt');
+    await flush();
+    await race.remove('s1', 'gone.txt');
+    await useWorkspaceStore.getState().refresh();
+
+    race.pendingReads[0].resolve();
+    await flush();
+    await opening;
+
+    const state = useWorkspaceStore.getState();
+    expect(state.selectedPath).toBeNull();
+    expect(state.selectedContent).toBeNull();
+    expect(state.isFileLoading).toBe(false);
+  });
+
+  it('normalizes openFile paths so refresh keeps the selected file', async () => {
+    await driver.write('s1', 'src/app.ts', encoder.encode('export const x = 1;'));
+    await activatePanel('s1');
+    await useWorkspaceStore.getState().openFile('./src\\app.ts');
+    await useWorkspaceStore.getState().refresh();
+    await flush();
+
+    expect(useWorkspaceStore.getState().selectedPath).toBe('src/app.ts');
+    expect(useWorkspaceStore.getState().selectedContent).toBe('export const x = 1;');
+  });
+
+  it('ignores a superseded openPreview refresh', async () => {
+    const race = useRaceDriver();
+    await race.write('s1', 'a.html', encoder.encode('<h1>A</h1>'));
+    await race.write('s1', 'b.html', encoder.encode('<h1>B</h1>'));
+    useOverviewTabsStore.setState({ bySession: {} });
+    useWorkspaceStore.getState().setActiveSession('s1');
+    race.deferLists = true;
+
+    useWorkspaceStore.getState().openPreview('a.html');
+    await flush();
+    useWorkspaceStore.getState().openPreview('b.html');
+    await flush();
+
+    race.pendingLists[1].resolve();
+    await flush();
+    race.pendingLists[0].resolve();
+    await flush();
+
+    expect(useOverviewTabsStore.getState().getSessionState('s1').activeTabId).toBe('file:b.html');
+  });
+
+  it('clears overview tabs when a session is deleted', () => {
+    useOverviewTabsStore.getState().openReviewTab('s1');
+    useWorkspaceStore.getState().handleSessionDeleted('s1');
+    expect('s1' in useOverviewTabsStore.getState().bySession).toBe(false);
   });
 });

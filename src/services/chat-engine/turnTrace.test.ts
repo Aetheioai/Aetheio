@@ -85,4 +85,43 @@ describe('Agent turn trace', () => {
       argsKeys: ['content', 'path'],
     });
   });
+
+  it('deduplicates repeated executing tool events and ignores sub_agent_event chunks', () => {
+    const trace = makeTrace();
+    trace.observe({
+      type: 'sub_agent_event',
+      batchId: 'b1',
+      id: 'a1',
+      event: { kind: 'tool', toolId: 'sub-t1', name: 'read_file', output: '', status: 'executing', step: 1 },
+    });
+    trace.observe({
+      type: 'tool',
+      id: 'call-1',
+      name: 'read_file',
+      status: 'executing',
+      step: 1,
+      args: { path: 'a.ts' },
+    });
+    trace.observe({
+      type: 'tool',
+      id: 'call-1',
+      name: 'read_file',
+      status: 'executing',
+      step: 1,
+      args: { path: 'a.ts', start: 1 },
+    });
+    trace.observe({ type: 'tool', id: 'call-1', name: 'read_file', status: 'completed', step: 1 });
+    trace.observe({ type: 'tool', name: 'list_dir', status: 'executing', step: 2 });
+    trace.observe({ type: 'tool', name: 'search', status: 'completed', step: 2 });
+
+    const snapshot = trace.finish('done');
+    expect(snapshot.tools).toHaveLength(3);
+    expect(snapshot.tools[0]).toMatchObject({
+      name: 'read_file',
+      status: 'completed',
+      argsKeys: ['path', 'start'],
+    });
+    expect(snapshot.tools[1]).toMatchObject({ name: 'list_dir', status: 'executing' });
+    expect(snapshot.tools[2]).toMatchObject({ name: 'search', status: 'completed' });
+  });
 });

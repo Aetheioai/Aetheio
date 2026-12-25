@@ -238,9 +238,7 @@ impl ProcessManager {
                 .collect();
             keys.into_iter().filter_map(|k| procs.remove(&k)).collect()
         };
-        for proc in removed {
-            kill_process_tree(proc.pid, &proc.kill_tx).await;
-        }
+        stop_removed_processes(removed).await;
     }
 
     pub async fn stop_all(&self) {
@@ -248,10 +246,26 @@ impl ProcessManager {
             let mut procs = self.processes.lock().await;
             procs.drain().map(|(_, v)| v).collect()
         };
-        for proc in removed {
-            kill_process_tree(proc.pid, &proc.kill_tx).await;
-        }
+        stop_removed_processes(removed).await;
     }
+}
+
+async fn stop_removed_processes(removed: Vec<BackgroundProcess>) {
+    let mut tasks = tokio::task::JoinSet::new();
+    for proc in removed {
+        tasks.spawn(async move {
+            if proc.exit_code.lock().await.is_some() {
+                return;
+            }
+            kill_process_tree(proc.pid, &proc.kill_tx).await;
+            if let Ok(mut g) =
+                tokio::time::timeout(Duration::from_millis(200), proc.stdin_tx.lock()).await
+            {
+                *g = None;
+            }
+        });
+    }
+    while tasks.join_next().await.is_some() {}
 }
 
 async fn kill_process_tree(pid: Option<u32>, kill_tx: &Mutex<Option<oneshot::Sender<()>>>) {
@@ -2551,6 +2565,11 @@ async fn exec_run_command(
         Ok(p) => p,
         Err(e) => return err_result(e),
     };
+    match tokio::fs::metadata(&cwd).await {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return err_result(format!("Working directory is not a folder: {}", cwd.display())),
+        Err(_) => return err_result(format!("Working directory does not exist: {}", cwd.display())),
+    }
 
     let background = args.get("background").and_then(|v| v.as_bool()).unwrap_or(false);
     let shell_info = crate::native_exec::detect_shell_async().await;
@@ -2589,12 +2608,14 @@ async fn exec_run_command(
         let exit_code_buf = Arc::new(Mutex::new(None));
         let stdin = child.stdin.take();
 
-        if let Some(stdout) = child.stdout.take() {
-            spawn_output_reader(stdout, Arc::clone(&output_buf), Arc::clone(&dropped_bytes));
-        }
-        if let Some(stderr) = child.stderr.take() {
-            spawn_output_reader(stderr, Arc::clone(&output_buf), Arc::clone(&dropped_bytes));
-        }
+        let stdout_task = child
+            .stdout
+            .take()
+            .map(|s| spawn_output_reader(s, Arc::clone(&output_buf), Arc::clone(&dropped_bytes)));
+        let stderr_task = child
+            .stderr
+            .take()
+            .map(|s| spawn_output_reader(s, Arc::clone(&output_buf), Arc::clone(&dropped_bytes)));
 
         let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let exit_wait = Arc::clone(&exit_code_buf);
@@ -2606,11 +2627,34 @@ async fn exec_run_command(
                 res = child.wait() => res.ok(),
                 _ = &mut kill_rx => {
                     let _ = child.kill().await;
-                    child.wait().await.ok()
+                    tokio::time::timeout(Duration::from_millis(500), child.wait())
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
                 }
             };
-            *stdin_wait.lock().await = None;
-            *exit_wait.lock().await = Some(status.and_then(|s| s.code()).unwrap_or(-1));
+            if let Some(t) = stdout_task {
+                let abort_handle = t.abort_handle();
+                if tokio::time::timeout(Duration::from_millis(500), t).await.is_err() {
+                    abort_handle.abort();
+                }
+            }
+            if let Some(t) = stderr_task {
+                let abort_handle = t.abort_handle();
+                if tokio::time::timeout(Duration::from_millis(500), t).await.is_err() {
+                    abort_handle.abort();
+                }
+            }
+            if let Ok(mut g) =
+                tokio::time::timeout(Duration::from_millis(200), stdin_wait.lock()).await
+            {
+                *g = None;
+            }
+            *exit_wait.lock().await = Some(
+                status
+                    .map(crate::native_exec::exit_status_code)
+                    .unwrap_or(-1),
+            );
         });
 
         let kill_tx_arc = Arc::new(Mutex::new(Some(kill_tx)));
@@ -2749,7 +2793,7 @@ async fn exec_run_command(
     let err_str = stderr_buf.lock().await.clone();
     match status_res {
         Ok(status) => {
-            let code = status.code().unwrap_or(-1);
+            let code = crate::native_exec::exit_status_code(status);
             format_command_output(code, false, duration_s, &cwd, &out_str, &err_str, total_dropped)
         }
         Err(_) if timed_out => {
@@ -2856,9 +2900,15 @@ async fn exec_manage_process(
             drop(procs);
             let mut stdin_guard = stdin_arc.lock().await;
             if let Some(ref mut stdin) = *stdin_guard {
-                match stdin.write_all(input.as_bytes()).await {
-                    Ok(()) => ok_result(format!("Sent input to {pid}.")),
-                    Err(e) => err_result(format!("Failed to write stdin: {e}")),
+                match tokio::time::timeout(Duration::from_secs(5), async {
+                    stdin.write_all(input.as_bytes()).await?;
+                    stdin.flush().await
+                })
+                .await
+                {
+                    Ok(Ok(())) => ok_result(format!("Sent input to {pid}.")),
+                    Ok(Err(e)) => err_result(format!("Failed to write stdin: {e}")),
+                    Err(_) => err_result(format!("Timed out writing stdin to {pid}.")),
                 }
             } else {
                 err_result(format!("Process {pid} stdin is closed."))
@@ -2868,9 +2918,17 @@ async fn exec_manage_process(
             let proc_pid = proc.pid;
             let kill_tx = Arc::clone(&proc.kill_tx);
             let stdin_arc = Arc::clone(&proc.stdin_tx);
+            let exit_arc = Arc::clone(&proc.exit_code);
             drop(procs);
-            *stdin_arc.lock().await = None;
+            if exit_arc.lock().await.is_some() {
+                return ok_result(format!("Process {pid} already exited."));
+            }
             kill_process_tree(proc_pid, &kill_tx).await;
+            if let Ok(mut g) =
+                tokio::time::timeout(Duration::from_millis(200), stdin_arc.lock()).await
+            {
+                *g = None;
+            }
             ok_result(format!("Stopped process {pid}."))
         }
         _ => err_result(format!("Unknown action: {action}")),

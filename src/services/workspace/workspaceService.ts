@@ -315,14 +315,23 @@ export async function readAllWorkspaceTextFiles(
   const READ_BATCH = 8;
   for (let i = 0; i < uniquePaths.length && totalBytes < budgetBytes; i += READ_BATCH) {
     const batch = uniquePaths.slice(i, i + READ_BATCH);
-    const results = await Promise.all(
-      batch.map(async (path) => ({ path, stored: await driver.read(id, path) }))
-    );
+    let results: Array<{ path: string; stored: (WorkspaceDriverEntry & { bytes: Uint8Array }) | null }>;
+    try {
+      results = await Promise.all(
+        batch.map(async (path) => ({ path, stored: await driver.read(id, path) }))
+      );
+    } catch (error) {
+      mapStorageError(error);
+    }
     for (const { path, stored } of results) {
       if (totalBytes >= budgetBytes) break;
       if (!stored) continue;
       const sample = stored.bytes.subarray(0, Math.min(stored.bytes.length, 8_192));
       if (sample.includes(0)) {
+        skipped++;
+        continue;
+      }
+      if (totalBytes + stored.bytes.byteLength > budgetBytes) {
         skipped++;
         continue;
       }
@@ -487,7 +496,12 @@ export async function writeWorkspaceFilesBytes(
 
   return withWorkspaceLock(id, async () => {
     const driver = await getDriver();
-    const allEntries = await driver.list(id);
+    let allEntries: WorkspaceDriverEntry[];
+    try {
+      allEntries = await driver.list(id);
+    } catch (error) {
+      mapStorageError(error);
+    }
     const publicEntries = allEntries.filter((entry) => !isInternalWorkspacePath(entry.path));
     const existing = new Map(publicEntries.map((entry) => [entry.path, entry.size]));
     let totalBytes = publicEntries.reduce((sum, entry) => sum + entry.size, 0);
@@ -691,7 +705,8 @@ async function pruneTrash(
   driver: WorkspaceDriver,
   sessionId: string,
   incomingBytes = 0,
-  listed?: WorkspaceDriverEntry[]
+  listed?: WorkspaceDriverEntry[],
+  incomingCount = 1
 ): Promise<void> {
   const entries = listed ?? (await driver.list(sessionId));
   const trash = entries
@@ -704,7 +719,7 @@ async function pruneTrash(
   // Oldest first (paths start with a zero-padded timestamp).
   while (
     index < trash.length &&
-    (count + 1 > WORKSPACE_TRASH_KEEP || bytes + incomingBytes > WORKSPACE_TRASH_MAX_BYTES)
+    (count + incomingCount > WORKSPACE_TRASH_KEEP || bytes + incomingBytes > WORKSPACE_TRASH_MAX_BYTES)
   ) {
     const entry = trash[index];
     await driver.remove(sessionId, entry.path).catch(() => {});
@@ -779,9 +794,15 @@ export async function deleteWorkspaceFiles(
 
   return withWorkspaceLock(id, async () => {
     const driver = await getDriver();
-    const listed = await driver.list(id);
+    let listed: WorkspaceDriverEntry[];
+    try {
+      listed = await driver.list(id);
+    } catch (error) {
+      mapStorageError(error);
+    }
     const entries = new Map(listed.map((entry) => [entry.path, entry]));
     const pending: Array<{ path: string; size: number }> = [];
+    const seen = new Set<string>();
     let incomingBytes = 0;
 
     for (const rawPath of paths) {
@@ -793,7 +814,8 @@ export async function deleteWorkspaceFiles(
         failed.push({ path: rawPath, error: error instanceof Error ? error.message : String(error) });
         continue;
       }
-      if (isInternalWorkspacePath(safePath)) continue;
+      if (isInternalWorkspacePath(safePath) || seen.has(safePath)) continue;
+      seen.add(safePath);
       const entry = entries.get(safePath);
       if (!entry) continue;
       pending.push({ path: safePath, size: entry.size });
@@ -803,7 +825,7 @@ export async function deleteWorkspaceFiles(
     if (pending.length === 0) return { deleted, failed };
 
     try {
-      await pruneTrash(driver, id, incomingBytes, listed);
+      await pruneTrash(driver, id, incomingBytes, listed, pending.length);
     } catch {
       // Pruning is best-effort; deletion still has to go through.
     }
@@ -812,7 +834,13 @@ export async function deleteWorkspaceFiles(
       signal?.throwIfAborted();
       // Read one file at a time: a recursive delete can cover a whole folder,
       // and holding every byte at once would spike memory in the browser.
-      const stored = await driver.read(id, item.path);
+      let stored: (WorkspaceDriverEntry & { bytes: Uint8Array }) | null;
+      try {
+        stored = await driver.read(id, item.path);
+      } catch (error) {
+        failed.push({ path: item.path, error: storageErrorMessage(error) });
+        continue;
+      }
       if (!stored) continue;
       const stamp = String(Date.now()).padStart(14, '0');
       const random = Math.random().toString(36).slice(2, 8);

@@ -4,7 +4,7 @@ import {
   readWorkspaceTextFile,
   WorkspaceFsError,
 } from '../services/workspace/workspaceService';
-import { isHtmlWorkspacePath, workspaceBasename } from '../services/workspace/paths';
+import { isHtmlWorkspacePath, normalizeWorkspacePath, workspaceBasename } from '../services/workspace/paths';
 import {
   isWorkspaceToolName,
   type WorkspaceFileEntry,
@@ -61,6 +61,7 @@ const HTML_EXT_RE = /\.html?$/i;
 
 const EMPTY_WORKSPACE_VIEW = {
   files: [] as WorkspaceFileEntry[],
+  filesVersion: 0,
   isLoading: false,
   error: null as string | null,
   selectedPath: null as string | null,
@@ -92,7 +93,6 @@ export function pickPreviewEntry(
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   activeSessionId: null,
   ...EMPTY_WORKSPACE_VIEW,
-  filesVersion: 0,
   panelOpen: false,
 
   reset: () => {
@@ -128,13 +128,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const files = await listWorkspaceFiles(sessionId);
       if (token !== refreshToken || get().activeSessionId !== sessionId) return;
       const selectedPath = get().selectedPath;
+      const droppedSelected = Boolean(selectedPath && !files.some((file) => file.path === selectedPath));
+      if (droppedSelected) fileToken++;
       set((state) => ({
         files,
         filesVersion: state.filesVersion + 1,
         isLoading: false,
         error: null,
-        ...(selectedPath && !files.some((file) => file.path === selectedPath)
-          ? { selectedPath: null, selectedContent: null, selectedIsBinary: false }
+        ...(droppedSelected
+          ? { selectedPath: null, selectedContent: null, selectedIsBinary: false, isFileLoading: false }
           : {}),
       }));
       // The agent may have rewritten the file the user is reading. Refreshing
@@ -153,10 +155,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   openFile: async (path) => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
-    const token = ++fileToken;
-    set({ selectedPath: path, selectedContent: null, selectedIsBinary: false, isFileLoading: true, error: null });
+    let normalizedPath = path;
     try {
-      const content = await readWorkspaceTextFile(sessionId, path);
+      normalizedPath = normalizeWorkspacePath(path);
+    } catch {
+      // Let readWorkspaceTextFile surface the validation error below.
+    }
+    const token = ++fileToken;
+    set({ selectedPath: normalizedPath, selectedContent: null, selectedIsBinary: false, isFileLoading: true, error: null });
+    try {
+      const content = await readWorkspaceTextFile(sessionId, normalizedPath);
       if (token !== fileToken || get().activeSessionId !== sessionId) return;
       set({ selectedContent: content, isFileLoading: false });
     } catch (error) {
@@ -185,7 +193,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       }
       set({ selectedContent: content, isFileLoading: false });
     } catch (error) {
-      if (token !== fileToken || get().activeSessionId !== sessionId) return;
+      if (
+        token !== fileToken ||
+        get().activeSessionId !== sessionId ||
+        get().selectedPath !== path
+      ) {
+        return;
+      }
       if (error instanceof WorkspaceFsError && error.code === 'binary') {
         set({ selectedIsBinary: true, selectedContent: null, isFileLoading: false });
       } else {
@@ -196,20 +210,24 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  closeFile: () => set({ selectedPath: null, selectedContent: null, selectedIsBinary: false, error: null }),
+  closeFile: () => {
+    fileToken++;
+    set({ selectedPath: null, selectedContent: null, selectedIsBinary: false, isFileLoading: false, error: null });
+  },
 
   openPreview: (entry) => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
     const requested = entry?.trim() || null;
-    set((state) => ({
+    const nextNonce = (get().preview?.nonce ?? 0) + 1;
+    set({
       panelOpen: true,
       preview: {
         sessionId,
         entry: requested,
-        nonce: (state.preview?.nonce ?? 0) + 1,
+        nonce: nextNonce,
       },
-    }));
+    });
     const tabsStore = useOverviewTabsStore.getState();
     if (requested && LOCALHOST_URL_RE.test(requested)) {
       tabsStore.openPreviewTab(sessionId, requested);
@@ -219,7 +237,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     void get()
       .refresh()
       .then(() => {
-        if (get().activeSessionId !== sessionId) return;
+        if (get().activeSessionId !== sessionId || get().preview?.nonce !== nextNonce) return;
         const target = requested || pickPreviewEntry(get().files, get().selectedPath);
         if (target) {
           tabsStore.openFileTab(sessionId, target, 'source');
@@ -255,7 +273,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const requested =
         target ?? entry ?? (typeof args?.path === 'string' && args.path.trim() ? args.path.trim() : null);
       const isExternalPath = Boolean(
-        requested && (WINDOWS_DRIVE_RE.test(requested) || requested.startsWith('\\\\') || requested.startsWith('~'))
+        requested &&
+          (WINDOWS_DRIVE_RE.test(requested) ||
+            requested.startsWith('\\\\') ||
+            requested.startsWith('//') ||
+            requested.startsWith('~'))
       );
       if (
         !isExternalPath &&
@@ -269,6 +291,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   handleSessionDeleted: (sessionId) => {
     useSessionDiffStore.getState().clearSession(sessionId);
+    useOverviewTabsStore.getState().resetSession(sessionId);
     if (get().activeSessionId !== sessionId) return;
     refreshToken++;
     fileToken++;

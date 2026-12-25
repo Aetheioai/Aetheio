@@ -191,6 +191,9 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
   const [previewingImage, setPreviewingImage] = useState<{ url: string; title: string } | null>(null);
   const [steerSent, setSteerSent] = useState(false);
   const steerTimerRef = useRef<number | null>(null);
+  const steerInFlightRef = useRef(false);
+  const activeChatIdRef = useRef(activeChatId);
+  activeChatIdRef.current = activeChatId;
 
   useEffect(() => {
     return () => {
@@ -395,28 +398,36 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
     pendingQuotes.length === 0;
 
   const handleSteer = useCallback(async () => {
+    if (steerInFlightRef.current) return;
     const trimmed = input.trim();
-    if (!isLoading || !activeChatId || !trimmed || attachmentCount > 0 || pendingQuotes.length > 0) {
+    const targetChatId = activeChatId;
+    if (!isLoading || !targetChatId || !trimmed || attachmentCount > 0 || pendingQuotes.length > 0) {
       return;
     }
-    const steered = await steerTauriAgent(activeChatId, trimmed);
-    if (!steered) {
-      // The turn settled before the steer landed; queue instead of dropping it.
-      handleSend();
-      return;
-    }
-    setInput('');
-    setSteerSent(true);
-    if (steerTimerRef.current !== null) window.clearTimeout(steerTimerRef.current);
-    steerTimerRef.current = window.setTimeout(() => {
-      setSteerSent(false);
-      steerTimerRef.current = null;
-    }, 3000);
-    requestAnimationFrame(() => {
-      if (document.activeElement !== textareaRef.current) {
-        textareaRef.current?.focus();
+    steerInFlightRef.current = true;
+    try {
+      const steered = await steerTauriAgent(targetChatId, trimmed);
+      if (activeChatIdRef.current !== targetChatId) return;
+      if (!steered) {
+        // The turn settled before the steer landed; queue instead of dropping it.
+        handleSend(trimmed);
+        return;
       }
-    });
+      setInput('');
+      setSteerSent(true);
+      if (steerTimerRef.current !== null) window.clearTimeout(steerTimerRef.current);
+      steerTimerRef.current = window.setTimeout(() => {
+        setSteerSent(false);
+        steerTimerRef.current = null;
+      }, 3000);
+      requestAnimationFrame(() => {
+        if (document.activeElement !== textareaRef.current) {
+          textareaRef.current?.focus();
+        }
+      });
+    } finally {
+      steerInFlightRef.current = false;
+    }
   }, [isLoading, activeChatId, input, attachmentCount, pendingQuotes.length, setInput, handleSend, textareaRef]);
 
   // ── @ project file mentions ───────────────────────────────────────────────────
@@ -567,6 +578,7 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
       // render time and goes stale on resize/rotation.
       if (isMobileViewport) return;
       e.preventDefault();
+      if (e.repeat) return;
 
       if (!isUploading && (input.trim() || attachmentCount > 0 || pendingQuotes.length > 0)) {
         handleSend();
@@ -784,15 +796,26 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
         {queuedMessages.length > 0 && (
           <div className="mb-2 flex flex-col gap-1.5">
             <div className="flex items-center justify-between px-1 text-[11px] text-[var(--ui-muted)]">
-              <span>Queued</span>
-              <span>Sends when this reply finishes</span>
+              <span>{queuedMessages.length > 1 ? `Queued (${queuedMessages.length})` : 'Queued'}</span>
+              <span>{isLoading ? 'Sends when this reply finishes' : 'Waiting to send'}</span>
             </div>
             <div
               role="list"
               aria-label="Queued messages"
-              className="flex flex-col overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/60"
+              className="flex max-h-36 flex-col overflow-y-auto custom-scrollbar rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/60"
             >
-              {queuedMessages.map((queued, index) => (
+              {queuedMessages.map((queued, index) => {
+                const quoteCount = queued.quotes?.length ?? 0;
+                const attachmentCount = (queued.file ? 1 : 0) + (queued.additionalFiles?.length ?? 0);
+                const preview =
+                  queued.text.trim() ||
+                  queued.file?.name ||
+                  (attachmentCount > 0
+                    ? `${attachmentCount} attachment${attachmentCount === 1 ? '' : 's'}`
+                    : quoteCount > 0
+                    ? `${quoteCount} selection${quoteCount === 1 ? '' : 's'}`
+                    : 'Queued message');
+                return (
                 <div
                   key={queued.id}
                   role="listitem"
@@ -802,11 +825,7 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
                   )}
                 >
                   <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--color-text-secondary)]">
-                    {queued.text.trim() ||
-                      queued.file?.name ||
-                      `${(queued.additionalFiles?.length ?? 0)} attachment${
-                        (queued.additionalFiles?.length ?? 0) === 1 ? '' : 's'
-                      }`}
+                    {preview}
                   </span>
                   <button
                     type="button"
@@ -820,7 +839,8 @@ export const ChatInput = memo(function ChatInput(props: ChatInputProps) {
                     <X size={12} strokeWidth={2.2} />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

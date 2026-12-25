@@ -112,18 +112,22 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
   // Lets the turn's own finally start the next queued message without the
   // callback referring to itself before it is defined.
   const queuedSendRef = React.useRef<((message: ChatMessage, sessionId: string) => void) | null>(null);
-  const queuedTimersRef = React.useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const queuedTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   // Sessions whose next queued message is already dequeued and about to send.
   // A new send in that window must join the queue tail instead of starting a
   // turn ahead of it.
   const pendingQueuedSessionsRef = React.useRef<Set<string>>(new Set());
+  // Tracks a newly created session id before React commits activeChatId so a
+  // rapid second send queues into it instead of creating a duplicate chat.
+  const pendingNewChatIdRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     return () => {
-      for (const timer of queuedTimersRef.current) {
+      for (const timer of queuedTimersRef.current.values()) {
         clearTimeout(timer);
       }
       queuedTimersRef.current.clear();
+      pendingQueuedSessionsRef.current.clear();
     };
   }, []);
 
@@ -135,15 +139,24 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
     if (!nextQueued) return;
     pendingQueuedSessionsRef.current.add(sessionId);
     const timer = setTimeout(() => {
-      queuedTimersRef.current.delete(timer);
+      queuedTimersRef.current.delete(sessionId);
       pendingQueuedSessionsRef.current.delete(sessionId);
       queuedSendRef.current?.(nextQueued, sessionId);
     }, 0);
-    queuedTimersRef.current.add(timer);
+    queuedTimersRef.current.set(sessionId, timer);
   }, []);
 
-  const cancelQueuedSends = useCallback(() => {
-    for (const timer of queuedTimersRef.current) {
+  const cancelQueuedSends = useCallback((sessionId?: string) => {
+    if (sessionId) {
+      const timer = queuedTimersRef.current.get(sessionId);
+      if (timer) {
+        clearTimeout(timer);
+        queuedTimersRef.current.delete(sessionId);
+      }
+      pendingQueuedSessionsRef.current.delete(sessionId);
+      return;
+    }
+    for (const timer of queuedTimersRef.current.values()) {
       clearTimeout(timer);
     }
     queuedTimersRef.current.clear();
@@ -173,6 +186,12 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
     persistMessageBestEffort,
     buildSystemContext,
   } = ctx;
+
+  React.useEffect(() => {
+    if (activeChatId && pendingNewChatIdRef.current === activeChatId) {
+      pendingNewChatIdRef.current = null;
+    }
+  }, [activeChatId]);
 
   /**
    * Runs one prepared streaming model turn (shared by send and retry).
@@ -413,7 +432,11 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       const persistAbortedPartial = async () => {
         const cleanedTools = finalizeToolCalls(sanitizeToolCallsOnAbort(placeholder.toolCalls));
         const cleanedSubAgents = finalizeSubAgentRuns(placeholder.subAgents, 'cancelled');
-        useSubAgentTraceStore.getState().settleSession(sessionId, 'cancelled');
+        const activeController = generationControllersRef.current.get(sessionId);
+        // Only settle the session's live trace store if no newer turn owns it.
+        if (!activeController || activeController === controller) {
+          useSubAgentTraceStore.getState().settleSession(sessionId, 'cancelled');
+        }
         const abortText = placeholder.text || placeholder.liveNote || '';
         if (
           (abortText ||
@@ -872,18 +895,54 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
 
       // A message sent while this chat is still answering is queued and sent
       // automatically once the whole turn settles.
-      const queuedSessionId = sessionIdOverride !== undefined ? sessionIdOverride : activeChatId;
+      const queuedSessionId =
+        sessionIdOverride !== undefined
+          ? sessionIdOverride
+          : activeChatId ?? pendingNewChatIdRef.current;
+      const hasMessageContent =
+        Boolean(msg.text?.trim()) ||
+        Boolean(msg.file) ||
+        Boolean(msg.additionalFiles?.length) ||
+        Boolean(msg.quotes?.length) ||
+        Boolean(msg.liveSession);
       if (
         queuedSessionId &&
         (useChatStore.getState().generatingSessionIds[queuedSessionId] ||
           generationControllersRef.current.has(queuedSessionId) ||
           pendingQueuedSessionsRef.current.has(queuedSessionId))
       ) {
+        if (!hasMessageContent) return;
         useChatStore.getState().enqueueQueuedMessage(queuedSessionId, msg);
         return;
       }
 
-      const targetModel = msg.model || getActiveByok()?.model || undefined;
+      // An explicit null forces a new chat (project workspaces use this when
+      // no project chat is currently selected). An omitted value keeps the
+      // shell's active chat (or a just-created chat before re-render).
+      let currentSessionId = queuedSessionId;
+      const isBackgroundSession =
+        Boolean(currentSessionId) && currentSessionId !== activeChatIdRef.current;
+
+      const preExistingSession = currentSessionId
+        ? sessionsRef.current.find((s) => s.id === currentSessionId)
+        : undefined;
+      // Preserve a background chat's own route/search settings instead of
+      // letting the currently open other chat's global toggles clobber them.
+      const savedProvider = preExistingSession?.byokProvider as AnyProviderId | undefined;
+      const savedModel = preExistingSession?.byokModel;
+      const routedBackgroundByok =
+        isBackgroundSession && savedProvider && savedModel
+          ? getByokForProvider(savedProvider, savedModel)
+          : null;
+      const sessionTarget =
+        !msg.model && routedBackgroundByok
+          ? { provider: routedBackgroundByok.provider, model: routedBackgroundByok.model }
+          : undefined;
+      const targetModel = msg.model || sessionTarget?.model || getActiveByok()?.model || undefined;
+      const effectiveWebSearchOn =
+        isBackgroundSession && preExistingSession
+          ? preExistingSession.webSearchOn === true
+          : useChatStore.getState().webSearchOn;
 
       void requestNotificationPermission();
 
@@ -892,16 +951,9 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       // sustained sub-floor frame rate during streaming).
       noteStreamingStarted();
 
-      // An explicit null forces a new chat (project workspaces use this when
-      // no project chat is currently selected). An omitted value keeps the
-      // shell's active chat.
-      let currentSessionId = sessionIdOverride !== undefined ? sessionIdOverride : activeChatId;
       let sessionCreatedAt: string | undefined = undefined;
       let createdNewSessionObj: ChatSession | null = null;
 
-      const preExistingSession = currentSessionId
-        ? sessionsRef.current.find((s) => s.id === currentSessionId)
-        : undefined;
       // A session's own project is authoritative once it exists; new sessions
       // inherit the project they were started from.
       const projectId = preExistingSession?.projectId || msg.projectId;
@@ -943,6 +995,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       };
       if (!currentSessionId) {
         const id = crypto.randomUUID();
+        pendingNewChatIdRef.current = id;
         const nowIso = new Date().toISOString();
         const newSession: ChatSession = {
           id,
@@ -982,17 +1035,17 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       } else {
         const existingSession = sessionsRef.current.find((s) => s.id === currentSessionId);
         if (existingSession) {
-          const currentWebSearchOn = useChatStore.getState().webSearchOn;
           let sessionForResurrect = existingSession;
           if (
-            existingSession.webSearchOn !== currentWebSearchOn ||
-            existingSession.agentMode !== true ||
-            existingSession.byokProvider !== sessionByok.byokProvider ||
-            existingSession.byokModel !== sessionByok.byokModel
+            !isBackgroundSession &&
+            (existingSession.webSearchOn !== effectiveWebSearchOn ||
+              existingSession.agentMode !== true ||
+              existingSession.byokProvider !== sessionByok.byokProvider ||
+              existingSession.byokModel !== sessionByok.byokModel)
           ) {
             sessionForResurrect = {
               ...existingSession,
-              webSearchOn: currentWebSearchOn,
+              webSearchOn: effectiveWebSearchOn,
               agentMode: true,
               ...sessionByok,
             };
@@ -1001,7 +1054,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
                 s.id === currentSessionId
                   ? {
                       ...s,
-                      webSearchOn: currentWebSearchOn,
+                      webSearchOn: effectiveWebSearchOn,
                       agentMode: true,
                       ...sessionByok,
                     }
@@ -1010,7 +1063,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
             );
             void dbService
               .updateSession(currentSessionId, {
-                webSearchOn: currentWebSearchOn,
+                webSearchOn: effectiveWebSearchOn,
                 agentMode: true,
                 ...sessionByok,
               })
@@ -1102,11 +1155,13 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
           ? displayedMessagesRef.current
           : await dbService.getMessages(currentSessionId);
 
-        const rawHistoryList = allHistory.filter((m) => m.id !== userMsg.id);
+        const rawHistoryList = allHistory.filter(
+          (m) => m.id !== userMsg.id && m.id !== assistantId
+        );
         const isFirstMessage = rawHistoryList.filter((m) => m.sender === Sender.USER).length === 0;
         const systemTimeContext = shouldEmitSystemDate(
           rawHistoryList,
-          useChatStore.getState().webSearchOn
+          effectiveWebSearchOn
         )
           ? buildSystemContext(undefined, isFirstMessage, sessionCreatedAt)
           : '';
@@ -1135,6 +1190,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
           systemContext: turnSystemContext,
           userMessage: userMsg,
           modelId: turnModel,
+          target: sessionTarget,
           thinkingStartTime,
           systemTimeContext,
           projectId: projectId ?? null,
@@ -1176,7 +1232,9 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
           upsertOptimisticMessage(settledError, currentSessionId);
           await anchorPromise.catch(() => {});
           await persistMessageBestEffort(currentSessionId, settledError);
-          useChatStore.getState().setSessionGenerating(currentSessionId, false);
+          if (generationControllersRef.current.get(currentSessionId) === controller) {
+            useChatStore.getState().setSessionGenerating(currentSessionId, false);
+          }
         }
         showToast(errorMessage, 'error', toastAction);
       } finally {
@@ -1234,7 +1292,11 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
       // Retry deletes everything after the target, which includes the live
       // placeholder of an open turn. Running both leaves two streams on one
       // chat, and the aborted turn's checkpoint can re-insert the deleted row.
-      if (useChatStore.getState().generatingSessionIds[targetSessionId]) {
+      if (
+        useChatStore.getState().generatingSessionIds[targetSessionId] ||
+        generationControllersRef.current.has(targetSessionId) ||
+        pendingQueuedSessionsRef.current.has(targetSessionId)
+      ) {
         showToast('Stop the current reply before retrying this message.', 'warning');
         return;
       }
@@ -1329,6 +1391,7 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
         // this the old badges stay visible while regenerating and linger if
         // the new turn uses fewer tools.
         toolCalls: [],
+        subAgents: undefined,
         sources: undefined,
         agentFiles: undefined,
       };
@@ -1416,7 +1479,9 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
         };
         upsertOptimisticMessage(settledError, targetSessionId);
         await persistMessageBestEffort(targetSessionId, settledError);
-        useChatStore.getState().setSessionGenerating(targetSessionId, false);
+        if (generationControllersRef.current.get(targetSessionId) === controller) {
+          useChatStore.getState().setSessionGenerating(targetSessionId, false);
+        }
         showToast(errorMessage, 'error', toastAction);
       } finally {
         noteStreamingEnded();
@@ -1443,5 +1508,17 @@ export function useChatTurnRunner(ctx: ChatTurnRunnerContext) {
     ]
   )
 
-  return { executeTurn, handleSendMessage, handleRetry, resumeQueuedMessage, cancelQueuedSends };
+  const hasPendingQueuedSend = useCallback(
+    (sessionId: string) => pendingQueuedSessionsRef.current.has(sessionId),
+    []
+  );
+
+  return {
+    executeTurn,
+    handleSendMessage,
+    handleRetry,
+    resumeQueuedMessage,
+    cancelQueuedSends,
+    hasPendingQueuedSend,
+  };
 }

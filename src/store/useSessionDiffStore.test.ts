@@ -78,5 +78,25 @@ describe('useSessionDiffStore & unified diff utilities', () => {
     expect(
       normalizeSessionDiffPath('D:\\External\\notes.txt', 'C:\\Users\\Dev\\Proj')
     ).toBe('D:/External/notes.txt');
+    expect(
+      normalizeSessionDiffPath('C:\\Users\\Dev\\Proj\\\\src\\App.tsx', '  C:\\Users\\Dev\\Proj\\  ')
+    ).toBe('src/App.tsx');
+    expect(normalizeSessionDiffPath('././src/a.ts')).toBe('src/a.ts');
+  });
+
+  it('removes empty session maps when dropping the last change', () => {
+    const store = useSessionDiffStore.getState();
+    store.recordChange('s1', {
+      path: 'only.ts',
+      kind: 'modified',
+      beforeText: 'a\n',
+      afterText: 'b\n',
+    });
+    store.dropChange('s1', 'only.ts');
+    expect('s1' in useSessionDiffStore.getState().bySession).toBe(false);
+
+    const beforeClear = useSessionDiffStore.getState().bySession;
+    store.clearSession('missing');
+    expect(useSessionDiffStore.getState().bySession).toBe(beforeClear);
   });
 });

@@ -53,7 +53,7 @@ export function workspaceDirectivePath(url: unknown): string | null {
   return workspacePathFromInput(raw);
 }
 
-const FENCED_CODE_RE = /(```|~~~)[\s\S]*?\1/g;
+const FENCED_CODE_RE = /(`{3,}|~{3,})[\s\S]*?\1/g;
 const INLINE_CODE_RE = /`[^`\n]*`/g;
 
 function stripCode(markdown: string): string {
@@ -62,9 +62,9 @@ function stripCode(markdown: string): string {
     .replace(INLINE_CODE_RE, '');
 }
 
-const MARKDOWN_LINK = /!?\[[^\]]*\]\(\s*<?(workspace:[^)\s>]+)>?/gi;
+const MARKDOWN_LINK = /!?\[[^\]]*\]\(\s*(?:<(workspace:[^>]+)>|(workspace:[^)\s>]+))/gi;
 const AUTOLINK = /<(workspace:[^>\s]+)>/gi;
-const HTML_ATTRIBUTE = /\b(?:src|href)\s*=\s*["'](workspace:[^"']+)["']/gi;
+const HTML_ATTRIBUTE = /\b(?:src|href)\s*=\s*(?:"(workspace:[^"]+)"|'(workspace:[^']+)')/gi;
 
 /**
  * Every workspace file a finished message displays inline. The end-of-message
@@ -80,7 +80,7 @@ export function extractWorkspaceDirectivePaths(markdown: string): Set<string> {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) {
-      const path = workspaceDirectivePath(match[1]);
+      const path = workspaceDirectivePath(match[1] ?? match[2]);
       if (path) paths.add(path);
     }
   }

@@ -133,7 +133,7 @@ export function createTurnTrace(options: TurnTraceOptions): TurnTrace {
     ...state,
     chunks: { ...state.chunks },
     tools: state.tools.map((tool) => ({ ...tool, argsKeys: [...tool.argsKeys] })),
-    durationMs: Date.now() - startedAt,
+    durationMs: Math.max(0, Date.now() - startedAt),
   });
 
   const trace: TurnTrace = {
@@ -152,7 +152,7 @@ export function createTurnTrace(options: TurnTraceOptions): TurnTrace {
         state.chunks.sources += 1;
         return;
       }
-      if (chunk.type === 'sub_agent') {
+      if (chunk.type === 'sub_agent' || chunk.type === 'sub_agent_event') {
         return;
       }
       if (chunk.type === 'usage') {
@@ -169,7 +169,18 @@ export function createTurnTrace(options: TurnTraceOptions): TurnTrace {
       const callId = chunk.id ?? '';
       if (chunk.status === 'executing') {
         const shape = describeArgs(chunk.args);
-        openTools.set(callId, { index: state.tools.length, startedAt: Date.now() });
+        if (callId && openTools.has(callId)) {
+          const existing = state.tools[openTools.get(callId)!.index];
+          if (existing) {
+            existing.step = chunk.step ?? existing.step;
+            existing.argsBytes = shape.argsBytes;
+            existing.argsKeys = shape.argsKeys;
+          }
+          return;
+        }
+        if (callId) {
+          openTools.set(callId, { index: state.tools.length, startedAt: Date.now() });
+        }
         state.tools.push({
           name: chunk.name ?? 'unknown',
           status: 'executing',
@@ -179,8 +190,8 @@ export function createTurnTrace(options: TurnTraceOptions): TurnTrace {
         });
         return;
       }
-      const open = openTools.get(callId);
-      const durationMs = open ? Date.now() - open.startedAt : undefined;
+      const open = callId ? openTools.get(callId) : undefined;
+      const durationMs = open ? Math.max(0, Date.now() - open.startedAt) : undefined;
       const entry = open ? state.tools[open.index] : undefined;
       if (entry) {
         entry.status = chunk.status ?? 'completed';
@@ -195,7 +206,7 @@ export function createTurnTrace(options: TurnTraceOptions): TurnTrace {
           durationMs,
         });
       }
-      openTools.delete(callId);
+      if (callId) openTools.delete(callId);
     },
     snapshot,
     finish(outcome, error) {

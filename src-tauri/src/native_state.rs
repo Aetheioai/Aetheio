@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::native_exec::detect_shell_async;
+use crate::native_exec::{detect_shell_async, NativeProcessManager};
 use crate::native_fs::{assert_workspace_access, resolve_target_path, FsWatcherManager};
 use crate::native_git::{
     discover_repo_instructions, get_git_info, NativeGitInfo, NativeRepoInstruction,
@@ -600,21 +600,31 @@ pub async fn native_choose(
 pub async fn native_link(
     app: AppHandle,
     mgr: State<'_, NativeStateManager>,
+    watchers: State<'_, FsWatcherManager>,
+    processes: State<'_, NativeProcessManager>,
     session_id: String,
     workspace_id: String,
 ) -> Result<NativeWorkspaceInfo, String> {
     let id = require_session_id(&session_id)?;
     let target = require_workspace_id(&workspace_id)?;
-    mutate_state(&app, &mgr, |state| {
+    let (ws, switched) = mutate_state(&app, &mgr, |state| {
         let ws = state
             .workspaces
             .get(&target)
             .cloned()
             .ok_or_else(|| "That folder is no longer attached.".to_string())?;
-        state.sessions.insert(id, ws.id.clone());
-        Ok(ws)
+        let switched = state
+            .sessions
+            .insert(id.clone(), ws.id.clone())
+            .is_some_and(|prev| prev != ws.id);
+        Ok((ws, switched))
     })
-    .await
+    .await?;
+    if switched {
+        watchers.stop(&id);
+        processes.kill_session_processes(&id).await;
+    }
+    Ok(ws)
 }
 
 #[tauri::command]
@@ -622,10 +632,12 @@ pub async fn native_unlink(
     app: AppHandle,
     mgr: State<'_, NativeStateManager>,
     watchers: State<'_, FsWatcherManager>,
+    processes: State<'_, NativeProcessManager>,
     session_id: String,
 ) -> Result<bool, String> {
     let id = require_session_id(&session_id)?;
     watchers.stop(&id);
+    processes.kill_session_processes(&id).await;
     mutate_state(&app, &mgr, |state| {
         state.sessions.remove(&id);
         Ok(true)
@@ -638,6 +650,7 @@ pub async fn native_remove_workspace(
     app: AppHandle,
     mgr: State<'_, NativeStateManager>,
     watchers: State<'_, FsWatcherManager>,
+    processes: State<'_, NativeProcessManager>,
     workspace_id: String,
 ) -> Result<bool, String> {
     let id = require_workspace_id(&workspace_id)?;
@@ -656,6 +669,7 @@ pub async fn native_remove_workspace(
     .await?;
     for sid in to_stop {
         watchers.stop(&sid);
+        processes.kill_session_processes(&sid).await;
     }
     Ok(true)
 }

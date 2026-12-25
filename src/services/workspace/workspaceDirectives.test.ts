@@ -22,7 +22,10 @@ describe('workspace display directives', () => {
   it('rejects traversal, drives, internal folders and non-workspace URLs', () => {
     expect(workspaceDirectivePath('workspace://../../secret.txt')).toBeNull();
     expect(workspaceDirectivePath('workspace://C:/Windows/system.ini')).toBeNull();
+    expect(workspaceDirectivePath('workspace:///C:/Windows/system.ini')).toBeNull();
+    expect(workspaceDirectivePath('workspace:///\\server\\share\\file.txt')).toBeNull();
     expect(workspaceDirectivePath('workspace://.aetheio-trash/old.png')).toBeNull();
+    expect(workspaceDirectivePath('workspace://.AETHEIO-trash/old.png')).toBeNull();
     expect(workspaceDirectivePath('https://example.com/chart.png')).toBeNull();
     expect(workspaceDirectivePath('workspace://')).toBeNull();
   });
@@ -33,17 +36,22 @@ describe('workspace display directives', () => {
       '',
       '![Revenue](workspace://data/revenue.png)',
       '',
+      '![Chart](<workspace://data/my chart.png>)',
+      '',
       '[Dashboard](workspace://projects/dashboard/index.html)',
       '',
       '<workspace://notes/summary.md>',
       '',
-      '<img src="workspace://assets/logo.svg" />',
+      '<img src="workspace://assets/logo\'s.svg" />',
+      '',
+      '<img src="workspace://assets/mismatched.svg\' />',
       '',
       'After',
     ].join('\n');
 
     expect([...extractWorkspaceDirectivePaths(markdown)].sort()).toEqual([
-      'assets/logo.svg',
+      "assets/logo's.svg",
+      'data/my chart.png',
       'data/revenue.png',
       'notes/summary.md',
       'projects/dashboard/index.html',
@@ -52,9 +60,12 @@ describe('workspace display directives', () => {
 
   it('ignores examples inside fenced and inline code', () => {
     const markdown = [
-      '```md',
-      '![Example](workspace://data/not-displayed.png)',
+      '````md',
       '```',
+      '![Nested](workspace://data/nested-example.png)',
+      '```',
+      '![Example](workspace://data/not-displayed.png)',
+      '````',
       '',
       '`![Example](workspace://notes/also-not-displayed.md)`',
       '',

@@ -18,6 +18,20 @@ import { copyText } from '../../utils/clipboard';
 
 const MAX_OUTPUT_CHARS = 32_000;
 const NEAR_BOTTOM_PX = 48;
+const ANSI_ESCAPE_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+
+interface OutputState {
+  text: string;
+  clearOffset: number;
+}
+
+function trimTailSafe(text: string): { text: string; dropped: number } {
+  if (text.length <= MAX_OUTPUT_CHARS) return { text, dropped: 0 };
+  let start = text.length - MAX_OUTPUT_CHARS;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start++;
+  return { text: text.slice(start), dropped: start };
+}
 
 interface OverviewTerminalViewProps {
   sessionId: string;
@@ -40,7 +54,10 @@ function formatDuration(ms: number): string {
 }
 
 function normalizeTerminalOutput(raw: string): string {
-  return raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  return raw
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
 }
 
 export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
@@ -52,8 +69,7 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
   onSelectProcess,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(initialProcessId ?? null);
-  const [output, setOutput] = useState('');
-  const [clearOffset, setClearOffset] = useState(0);
+  const [outputState, setOutputState] = useState<OutputState>({ text: '', clearOffset: 0 });
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
@@ -67,35 +83,55 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
 
   const outputRef = useRef<HTMLPreElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const activeProcessIdRef = useRef<string | null>(null);
   const autoSpawnedRef = useRef(false);
   const spawnInFlightRef = useRef(false);
+  const loadedProcessIdRef = useRef<string | null>(null);
   const isNearBottomRef = useRef(true);
   const lastOutputLengthRef = useRef(0);
+  const prevVisibleLenRef = useRef(0);
+  const inputChainRef = useRef<Promise<void>>(Promise.resolve());
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hasNativeTerminal = Boolean(nativeBridge()?.openTerminal);
+  const output = outputState.text;
+  const clearOffset = outputState.clearOffset;
+  const isAlive = (processId?: string) =>
+    mountedRef.current && (!processId || activeProcessIdRef.current === processId);
 
-  useEffect(() => () => {
-    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
     if (initialProcessId) setSelectedId(initialProcessId);
   }, [initialProcessId]);
 
+  const sessionProcesses = useMemo(
+    () => processes.filter((p) => !p.sessionId || p.sessionId === sessionId),
+    [processes, sessionId]
+  );
+
   const activeProcess = useMemo(() => {
     if (selectedId) {
-      const match = processes.find((p) => p.processId === selectedId);
+      const match = sessionProcesses.find((p) => p.processId === selectedId);
       if (match) return match;
     }
-    const runningTerminal = processes.find(
+    const runningTerminal = sessionProcesses.find(
       (p) => p.status === 'running' && p.processId.startsWith('term_')
     );
-    return runningTerminal ?? processes[0] ?? null;
-  }, [processes, selectedId]);
+    return runningTerminal ?? sessionProcesses[0] ?? null;
+  }, [sessionProcesses, selectedId]);
+
+  activeProcessIdRef.current = activeProcess?.processId ?? null;
 
   const isRunning = activeProcess?.status === 'running';
-  const hasRunningShell = processes.some(
+  const hasRunningShell = sessionProcesses.some(
     (p) => p.status === 'running' && p.processId.startsWith('term_')
   );
   const isErrorExit =
@@ -103,6 +139,9 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     activeProcess!.status !== 'running' &&
     (activeProcess!.status === 'killed' || (activeProcess!.exitCode ?? 0) !== 0);
   const isInteractiveShell = Boolean(activeProcess?.processId.startsWith('term_'));
+  const isPowerShell =
+    isInteractiveShell && /pwsh|powershell/i.test(activeProcess?.command ?? '');
+  const hasProcesses = sessionProcesses.length > 0;
 
   useEffect(() => {
     if (!isRunning) return;
@@ -132,26 +171,29 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     setError(null);
     try {
       const proc = await api.openTerminal(sessionId);
+      if (!mountedRef.current) return;
+      loadedProcessIdRef.current = proc.processId;
       setSelectedId(proc.processId);
-      setClearOffset(0);
       isNearBottomRef.current = true;
       setShowJumpToBottom(false);
       setHasUnreadBelow(false);
       onSelectProcess?.(proc.processId);
       const read = await api.readProcess?.(proc.processId, MAX_OUTPUT_CHARS, sessionId);
+      if (!mountedRef.current) return;
       if (read) {
         lastOutputLengthRef.current = read.outputLength;
-        setOutput(read.output);
+        setOutputState({ text: read.output, clearOffset: 0 });
       }
       requestAnimationFrame(() => {
+        if (!mountedRef.current) return;
         scrollToBottom();
         inputRef.current?.focus();
       });
     } catch {
-      setError('Unable to start terminal session.');
+      if (mountedRef.current) setError('Unable to start terminal session.');
     } finally {
       spawnInFlightRef.current = false;
-      setSpawning(false);
+      if (mountedRef.current) setSpawning(false);
     }
   }, [sessionId, onSelectProcess, scrollToBottom]);
 
@@ -159,16 +201,16 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     if (!processesLoaded || autoSpawnedRef.current || !hasNativeTerminal) return;
     // Decide once per mount: an exited shell must not respawn itself.
     autoSpawnedRef.current = true;
-    const hasRunningTerminal = processes.some(
+    const hasRunningTerminal = sessionProcesses.some(
       (p) => p.status === 'running' && p.processId.startsWith('term_')
     );
     const boundProcessExists =
-      Boolean(initialProcessId) && processes.some((p) => p.processId === initialProcessId);
+      Boolean(initialProcessId) && sessionProcesses.some((p) => p.processId === initialProcessId);
     const isTerminalTab = !initialProcessId || initialProcessId.startsWith('term_');
     if (isTerminalTab && !hasRunningTerminal && !boundProcessExists) {
       void spawnTerminal();
     }
-  }, [initialProcessId, processes, processesLoaded, hasNativeTerminal, spawnTerminal]);
+  }, [initialProcessId, sessionProcesses, processesLoaded, hasNativeTerminal, spawnTerminal]);
 
   const reloadActiveOutput = useCallback(async (showSpinner = false) => {
     const api = nativeBridge();
@@ -177,82 +219,131 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     if (showSpinner) setRefreshing(true);
     try {
       const res = await api.readProcess(activeProcessId, MAX_OUTPUT_CHARS, sessionId);
+      if (!isAlive(activeProcessId)) return;
       lastOutputLengthRef.current = res.outputLength;
-      setOutput(res.output);
-      setClearOffset((prev) => (prev > res.output.length ? 0 : prev));
+      setOutputState((prev) => ({
+        text: res.output,
+        clearOffset: prev.clearOffset > res.output.length ? 0 : prev.clearOffset,
+      }));
     } catch {
-      if (showSpinner) setError('Unable to refresh output.');
+      if (showSpinner && isAlive(activeProcessId)) setError('Unable to refresh output.');
     } finally {
-      if (showSpinner) setRefreshing(false);
+      if (showSpinner && isAlive(activeProcessId)) setRefreshing(false);
     }
   }, [activeProcess?.processId, sessionId]);
 
   useEffect(() => {
     const api = nativeBridge();
     const activeProcessId = activeProcess?.processId;
-    lastOutputLengthRef.current = 0;
-    isNearBottomRef.current = true;
-    setShowJumpToBottom(false);
-    setHasUnreadBelow(false);
+    const processChanged = loadedProcessIdRef.current !== (activeProcessId ?? null);
+    loadedProcessIdRef.current = activeProcessId ?? null;
+    if (processChanged) {
+      lastOutputLengthRef.current = 0;
+      prevVisibleLenRef.current = 0;
+      isNearBottomRef.current = true;
+      inputChainRef.current = Promise.resolve();
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+      setError(null);
+      setOutputState({ text: '', clearOffset: 0 });
+    }
 
     if (!api?.readProcess || !activeProcessId) {
-      setOutput('');
+      setOutputState({ text: '', clearOffset: 0 });
       return;
     }
 
     let cancelled = false;
-    const loadFull = async () => {
+    let inFlight = false;
+    let pendingFull = false;
+    let pendingLength: number | null = null;
+
+    const runLoadFull = async () => {
       try {
         const res = await api.readProcess!(activeProcessId, MAX_OUTPUT_CHARS, sessionId);
-        if (!cancelled) {
-          lastOutputLengthRef.current = res.outputLength;
-          setOutput(res.output);
-        }
+        if (cancelled) return;
+        lastOutputLengthRef.current = res.outputLength;
+        setOutputState((prev) => ({
+          text: res.output,
+          clearOffset: prev.clearOffset > res.output.length ? 0 : prev.clearOffset,
+        }));
       } catch {
         // ignore if process was pruned
       }
     };
-    const loadIncremental = async (nextLength: number) => {
+
+    const runLoadIncremental = async (nextLength: number) => {
       const prevLength = lastOutputLengthRef.current;
       if (nextLength === prevLength) return;
       if (nextLength < prevLength || prevLength === 0) {
-        await loadFull();
+        await runLoadFull();
         return;
       }
       const delta = nextLength - prevLength;
       if (delta >= MAX_OUTPUT_CHARS) {
-        await loadFull();
+        await runLoadFull();
         return;
       }
       try {
-        const tailChars = Math.min(MAX_OUTPUT_CHARS, Math.max(500, delta + 64));
+        const tailChars = Math.min(MAX_OUTPUT_CHARS, Math.max(500, Math.floor(delta) + 64));
         const res = await api.readProcess!(activeProcessId, tailChars, sessionId);
         if (cancelled) return;
-        const actualDelta = res.outputLength - prevLength;
-        lastOutputLengthRef.current = res.outputLength;
-        if (actualDelta > 0 && actualDelta <= res.output.length) {
-          const chunk = res.output.slice(-actualDelta);
-          setOutput((prev) => {
-            const combined = prev + chunk;
-            if (combined.length > MAX_OUTPUT_CHARS) {
-              const dropped = combined.length - MAX_OUTPUT_CHARS;
-              setClearOffset((c) => Math.max(0, c - dropped));
-              return combined.slice(-MAX_OUTPUT_CHARS);
-            }
-            return combined;
-          });
-        } else if (actualDelta !== 0) {
-          setOutput(res.output);
+        const currentPrev = lastOutputLengthRef.current;
+        const actualDelta = res.outputLength - currentPrev;
+        if (actualDelta === 0) return;
+        if (actualDelta < 0 || actualDelta >= MAX_OUTPUT_CHARS) {
+          await runLoadFull();
+          return;
         }
+        // Backend outputLength and tailChars count Unicode scalar values, not UTF-16 code units.
+        const codePoints = Array.from(res.output);
+        if (actualDelta > codePoints.length) {
+          await runLoadFull();
+          return;
+        }
+        lastOutputLengthRef.current = res.outputLength;
+        const chunk = codePoints.slice(-actualDelta).join('');
+        setOutputState((prev) => {
+          const { text, dropped } = trimTailSafe(prev.text + chunk);
+          return {
+            text,
+            clearOffset: dropped > 0 ? Math.max(0, prev.clearOffset - dropped) : prev.clearOffset,
+          };
+        });
       } catch {
         // ignore if process was pruned
       }
     };
-    void loadFull();
+
+    const pump = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        while (!cancelled) {
+          if (pendingFull) {
+            pendingFull = false;
+            pendingLength = null;
+            await runLoadFull();
+          } else if (pendingLength !== null) {
+            const target = pendingLength;
+            pendingLength = null;
+            await runLoadIncremental(target);
+          } else {
+            break;
+          }
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    pendingFull = true;
+    void pump();
 
     const unsub = api.onProcessUpdated?.((updated) => {
-      if (updated.processId === activeProcessId) {
-        void loadIncremental(updated.outputLength);
+      if (updated.processId === activeProcessId && updated.sessionId === sessionId) {
+        pendingLength = updated.outputLength;
+        void pump();
       }
     });
     return () => {
@@ -266,45 +357,98 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     return normalizeTerminalOutput(sliced);
   }, [output, clearOffset]);
 
+  const syncScrollState = useCallback((el: HTMLPreElement) => {
+    if (el.clientHeight === 0 || el.clientWidth === 0) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < NEAR_BOTTOM_PX;
+    isNearBottomRef.current = nearBottom;
+    setShowJumpToBottom(!nearBottom && el.scrollHeight - el.clientHeight > 2);
+    if (nearBottom) setHasUnreadBelow(false);
+  }, []);
+
   useEffect(() => {
     const el = outputRef.current;
     if (!el) return;
+    if (el.clientHeight === 0 || el.clientWidth === 0) {
+      prevVisibleLenRef.current = visibleOutput.length;
+      return;
+    }
+    const grew = visibleOutput.length > prevVisibleLenRef.current;
+    prevVisibleLenRef.current = visibleOutput.length;
     if (isNearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       setHasUnreadBelow(false);
-    } else {
+      setShowJumpToBottom(false);
+    } else if (el.scrollHeight - el.clientHeight <= 2) {
+      isNearBottomRef.current = true;
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+    } else if (grew) {
       setHasUnreadBelow(true);
     }
   }, [visibleOutput]);
 
+  useEffect(() => {
+    const el = outputRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (el.clientHeight === 0 || el.clientWidth === 0) return;
+      if (isNearBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        setShowJumpToBottom(false);
+        setHasUnreadBelow(false);
+      } else {
+        syncScrollState(el);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasProcesses, spawning, syncScrollState]);
+
   const handleOutputScroll = () => {
     const el = outputRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom < NEAR_BOTTOM_PX;
-    isNearBottomRef.current = nearBottom;
-    setShowJumpToBottom(!nearBottom);
-    if (nearBottom) setHasUnreadBelow(false);
+    syncScrollState(el);
   };
 
   const handleCopyOutput = async () => {
     if (!visibleOutput) return;
     if (await copyText(visibleOutput)) {
+      if (!mountedRef.current) return;
       setCopiedOutput(true);
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = setTimeout(() => setCopiedOutput(false), 1600);
+      copiedTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopiedOutput(false);
+      }, 1600);
     }
   };
 
   const handleClearOutput = () => {
-    setClearOffset(output.length);
+    setOutputState((prev) => ({ text: prev.text, clearOffset: prev.text.length }));
     isNearBottomRef.current = true;
     setShowJumpToBottom(false);
     setHasUnreadBelow(false);
     inputRef.current?.focus();
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
+  const enqueueInput = (
+    processId: string,
+    originalCmd: string,
+    text: string,
+    echoText?: string
+  ) => {
+    const api = nativeBridge();
+    if (!api?.sendProcessInput) return;
+    inputChainRef.current = inputChainRef.current
+      .then(() => api.sendProcessInput!(processId, text, echoText, sessionId).then(() => undefined))
+      .catch(() => {
+        if (!isAlive(processId)) return;
+        setError('Unable to send command.');
+        if (originalCmd) setInput((prev) => (prev === '' ? originalCmd : prev));
+      });
+  };
+
+  const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     const api = nativeBridge();
     if (!api?.sendProcessInput || !activeProcess || !isRunning) return;
@@ -312,45 +456,49 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     setError(null);
     const cmd = input;
     const trimmed = cmd.trim();
+    const processId = activeProcess.processId;
     setInput('');
     setHistoryIndex(-1);
     isNearBottomRef.current = true;
     setShowJumpToBottom(false);
+    setHasUnreadBelow(false);
 
     if (trimmed) {
       setHistory((prev) => (prev[0] === trimmed ? prev : [trimmed, ...prev.slice(0, 49)]));
     }
 
-    try {
-      if (isInteractiveShell) {
-        const lower = trimmed.toLowerCase();
-        if (lower === 'cls' || lower === 'clear') {
-          setClearOffset(output.length);
-          await api.sendProcessInput(
-            activeProcess.processId,
-            '[Console]::Out.Write("PS " + (Get-Location).Path + "> ")\n',
-            undefined,
-            sessionId
-          );
-          return;
-        }
-        if (lower === 'exit') {
-          await api.sendProcessInput(activeProcess.processId, 'exit\n', 'exit\n', sessionId);
-          return;
-        }
+    if (isInteractiveShell) {
+      const lower = trimmed.toLowerCase();
+      if (lower === 'cls' || lower === 'clear') {
+        setOutputState((prev) => ({ text: prev.text, clearOffset: prev.text.length }));
+        enqueueInput(
+          processId,
+          '',
+          isPowerShell ? '[Console]::Out.Write("PS " + (Get-Location).Path + "> ")\n' : '\n'
+        );
+        return;
+      }
+      if (isPowerShell && lower !== 'exit') {
         const wrapped = trimmed
           ? `${cmd}\n[Console]::Out.Write("\`nPS " + (Get-Location).Path + "> ")\n`
           : '[Console]::Out.Write("`nPS " + (Get-Location).Path + "> ")\n';
-        await api.sendProcessInput(activeProcess.processId, wrapped, `${cmd}\n`, sessionId);
-      } else {
-        await api.sendProcessInput(activeProcess.processId, `${cmd}\n`, `${cmd}\n`, sessionId);
+        enqueueInput(processId, cmd, wrapped, `${cmd}\n`);
+        return;
       }
-    } catch {
-      setError('Unable to send command.');
     }
+    enqueueInput(processId, cmd, `${cmd}\n`, `${cmd}\n`);
   };
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'l') {
+      event.preventDefault();
+      handleClearOutput();
+      return;
+    }
     if (event.key === 'ArrowUp') {
       if (history.length === 0) return;
       event.preventDefault();
@@ -376,7 +524,7 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     try {
       await api.stopProcess(activeProcess.processId, sessionId);
     } catch {
-      setError('Unable to stop process.');
+      if (isAlive()) setError('Unable to stop process.');
     }
   };
 
@@ -397,8 +545,6 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
         ? 'Stopped'
         : `Exit ${activeProcess.exitCode ?? 0}`
     : activeFolderLabel;
-
-  const hasProcesses = processes.length > 0;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col anim-tab-panel bg-[var(--color-bg-primary)]">
@@ -423,20 +569,20 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
             strokeWidth={1.75}
             className="shrink-0 text-[var(--color-text-tertiary)]"
           />
-          {processes.length > 1 ? (
+          {sessionProcesses.length > 1 ? (
             <select
               value={activeProcess?.processId ?? ''}
               onChange={(e) => {
                 const nextId = e.target.value;
                 setSelectedId(nextId);
-                setClearOffset(0);
+                setOutputState((prev) => ({ text: prev.text, clearOffset: 0 }));
                 onSelectProcess?.(nextId);
               }}
               aria-label="Select terminal or process"
               title={commandTooltip}
               className="min-w-0 max-w-[220px] truncate rounded bg-transparent text-[11px] font-mono text-[var(--color-text-primary)] focus:outline-none cursor-pointer"
             >
-              {processes.map((proc) => (
+              {sessionProcesses.map((proc) => (
                 <option key={proc.processId} value={proc.processId}>
                   {proc.command} (
                   {proc.status === 'running'
@@ -649,7 +795,7 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
             isRunning ? 'text-[var(--color-brand-primary)]' : 'text-[var(--color-text-tertiary)]/60'
           )}
         >
-          PS&gt;
+          {isPowerShell ? 'PS>' : isInteractiveShell ? '$' : '>'}
         </span>
         <input
           ref={inputRef}

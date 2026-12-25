@@ -20,6 +20,11 @@ interface ContextUsageStore {
   clear: (sessionId: string) => void;
 }
 
+const toNonNegInt = (value: number | undefined, fallback: number): number => {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.round(value));
+};
+
 export const useContextUsageStore = create<ContextUsageStore>((set) => ({
   sessions: {},
   publish: (sessionId, patch) => {
@@ -27,8 +32,8 @@ export const useContextUsageStore = create<ContextUsageStore>((set) => ({
     set((state) => {
       const prev = state.sessions[sessionId];
       const next: ContextUsage = {
-        usedTokens: Math.max(0, Math.round(patch.usedTokens ?? prev?.usedTokens ?? 0)),
-        windowTokens: Math.max(0, Math.round(patch.windowTokens ?? prev?.windowTokens ?? 0)),
+        usedTokens: toNonNegInt(patch.usedTokens, prev?.usedTokens ?? 0),
+        windowTokens: toNonNegInt(patch.windowTokens, prev?.windowTokens ?? 0),
         mode: patch.mode ?? prev?.mode ?? 'chat',
         compacting: patch.compacting ?? prev?.compacting,
         compactedAt: patch.compactedAt ?? prev?.compactedAt,
@@ -68,9 +73,18 @@ export function seedContextUsage(
   sessionId: string | null | undefined,
   usage: { usedTokens: number; windowTokens: number; mode: ContextUsageMode }
 ): void {
-  if (!sessionId || usage.usedTokens <= 0) return;
+  if (
+    !sessionId ||
+    !Number.isFinite(usage.usedTokens) ||
+    usage.usedTokens <= 0 ||
+    !Number.isFinite(usage.windowTokens) ||
+    usage.windowTokens <= 0
+  ) {
+    return;
+  }
   const current = useContextUsageStore.getState().sessions[sessionId];
-  if (current && (current.compacting || current.usedTokens > 0)) return;
+  // Do not overwrite live usage or a freshly compacted session (whose fill was reset to 0).
+  if (current && (current.compacting || current.usedTokens > 0 || current.compactedAt)) return;
   publishContextUsage(sessionId, usage);
 }
 

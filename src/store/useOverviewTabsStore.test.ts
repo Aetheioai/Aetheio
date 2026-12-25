@@ -100,4 +100,28 @@ describe('useOverviewTabsStore', () => {
     expect(subTabs).toHaveLength(2);
     expect(subTabs.find((t) => t.id === 'subagent:b1:a1')?.title).toBe('Builder v2');
   });
+
+  it('deduplicates file tabs across backslashes and leading dot-slashes', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openFileTab('s1', 'src\\App.tsx', 'source');
+    store.openFileTab('s1', './src/App.tsx', 'diff');
+
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    const fileTabs = state.tabs.filter((t) => t.kind === 'file');
+    expect(fileTabs).toHaveLength(1);
+    expect(fileTabs[0].title).toBe('App.tsx');
+    expect(fileTabs[0].initialView).toBe('diff');
+  });
+
+  it('trims terminal process ids and ignores empty binds or unknown closeOtherTabs', () => {
+    const store = useOverviewTabsStore.getState();
+    store.openTerminalTab('s1', '   ');
+    store.bindTerminalProcess('s1', 'terminal:main', '   ');
+    store.closeOtherTabs('missing', 'overview');
+
+    const state = useOverviewTabsStore.getState().getSessionState('s1');
+    expect(state.tabs.find((t) => t.kind === 'terminal')?.id).toBe('terminal:main');
+    expect(state.tabs.find((t) => t.kind === 'terminal')?.processId).toBeUndefined();
+    expect('missing' in useOverviewTabsStore.getState().bySession).toBe(false);
+  });
 });

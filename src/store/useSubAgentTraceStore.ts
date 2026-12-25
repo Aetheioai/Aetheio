@@ -22,7 +22,11 @@ export interface SubAgentTraceEntry {
 }
 
 const MAX_TEXT_CHARS = 150_000;
+const MAX_TOOL_OUTPUT_CHARS = 32_768;
 const MAX_ITEMS = 200;
+const MAX_ENTRIES = 100;
+
+let nextTraceItemId = 0;
 
 export function subAgentTraceKey(sessionId: string, batchId: string, agentId: string): string {
   return `${sessionId}:${batchId}:${agentId}`;
@@ -51,9 +55,37 @@ function capText(text: string): string {
   return text.slice(text.length - MAX_TEXT_CHARS);
 }
 
+function capToolOutput(output: string): string {
+  if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
+  return output.slice(0, MAX_TOOL_OUTPUT_CHARS);
+}
+
 function capItems(items: SubAgentTraceItem[]): SubAgentTraceItem[] {
   if (items.length <= MAX_ITEMS) return items;
   return items.slice(items.length - MAX_ITEMS);
+}
+
+function isEntryActive(entry: SubAgentTraceEntry): boolean {
+  if (entry.meta?.status === 'running') return true;
+  return entry.items.some((item) => item.kind === 'tool' && item.tool.status === 'executing');
+}
+
+function pruneEntries(
+  entries: Record<string, SubAgentTraceEntry>,
+  keepKey: string
+): Record<string, SubAgentTraceEntry> {
+  const keys = Object.keys(entries);
+  if (keys.length <= MAX_ENTRIES) return entries;
+  const evictable = keys
+    .filter((k) => k !== keepKey && !isEntryActive(entries[k]))
+    .sort((a, b) => entries[a].updatedAt - entries[b].updatedAt);
+  const toRemove = keys.length - MAX_ENTRIES;
+  if (evictable.length === 0) return entries;
+  const next = { ...entries };
+  for (let i = 0; i < Math.min(toRemove, evictable.length); i++) {
+    delete next[evictable[i]];
+  }
+  return next;
 }
 
 interface SubAgentTraceStore {
@@ -72,6 +104,7 @@ interface SubAgentTraceStore {
     now?: number
   ) => void;
   clearSession: (sessionId: string) => void;
+  clearAll: () => void;
 }
 
 export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
@@ -82,14 +115,30 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
     const key = subAgentTraceKey(sessionId, run.batchId, run.id);
     set((state) => {
       const prev = state.entries[key];
+      const prevMeta = prev?.meta;
+      // Never let a stale/out-of-order `running` event reopen a settled run.
+      const keepSettled = Boolean(prevMeta && prevMeta.status !== 'running' && run.status === 'running');
+      const status: SubAgentStatus = keepSettled ? prevMeta!.status : run.status;
+      const startedAt = prevMeta?.startedAt ?? run.startedAt;
+      const rawEndedAt = status !== 'running' ? (prevMeta?.endedAt ?? run.endedAt) : undefined;
+      const endedAt =
+        rawEndedAt !== undefined && startedAt !== undefined && rawEndedAt < startedAt
+          ? startedAt
+          : rawEndedAt;
       const mergedMeta: SubAgentRun = {
-        ...prev?.meta,
+        ...prevMeta,
         ...run,
-        activity: run.status !== 'running' ? undefined : (run.activity ?? prev?.meta?.activity),
-        report: run.report !== undefined ? run.report : prev?.meta?.report,
-        error: run.error !== undefined ? run.error : prev?.meta?.error,
-        startedAt: prev?.meta?.startedAt ?? run.startedAt,
-        endedAt: run.status !== 'running' ? (prev?.meta?.endedAt ?? run.endedAt) : undefined,
+        status,
+        label: keepSettled ? (prevMeta!.label || run.label) : run.label,
+        task: keepSettled ? (prevMeta!.task || run.task) : run.task,
+        activity: status !== 'running' ? undefined : (run.activity ?? prevMeta?.activity),
+        report: run.report !== undefined ? run.report : prevMeta?.report,
+        error: run.error !== undefined ? run.error : prevMeta?.error,
+        steps: Math.max(prevMeta?.steps ?? 0, run.steps),
+        toolCalls: Math.max(prevMeta?.toolCalls ?? 0, run.toolCalls),
+        batchTotal: Math.max(prevMeta?.batchTotal ?? 1, run.batchTotal || 1),
+        startedAt,
+        endedAt,
       };
       const mergedConfig = config
         ? {
@@ -100,15 +149,18 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
           }
         : prev?.config;
       return {
-        entries: {
-          ...state.entries,
-          [key]: {
-            meta: mergedMeta,
-            config: mergedConfig,
-            items: prev?.items ?? [],
-            updatedAt: Date.now(),
+        entries: pruneEntries(
+          {
+            ...state.entries,
+            [key]: {
+              meta: mergedMeta,
+              config: mergedConfig,
+              items: prev?.items ?? [],
+              updatedAt: Date.now(),
+            },
           },
-        },
+          key
+        ),
       };
     });
   },
@@ -133,27 +185,41 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
           items = capItems([
             ...items,
             {
-              id: `${event.kind}-${items.length}-${now}`,
+              id: `${event.kind}-${++nextTraceItemId}-${now}`,
               kind: event.kind,
               text: capText(event.content),
             },
           ]);
         }
       } else if (event.kind === 'rollback') {
-        items = trimTail(items, 'text', event.textLength);
-        items = trimTail(items, 'thought', event.thoughtLength);
+        if (!prev) return state;
+        const afterText = trimTail(items, 'text', event.textLength);
+        const afterThought = trimTail(afterText, 'thought', event.thoughtLength);
+        if (afterThought === items) return state;
+        items = afterThought;
       } else if (event.kind === 'tool') {
         const status: ToolCallItem['status'] =
-          event.status === 'error'
+          event.status === 'error' || event.status === 'cancelled'
             ? 'error'
             : event.status === 'completed' || event.status === 'success'
               ? 'completed'
               : 'executing';
-        const existingIdx = items.findIndex(
-          (item) => item.kind === 'tool' && item.tool.id === event.toolId
-        );
+        const output = typeof event.output === 'string' ? capToolOutput(event.output) : '';
+        const existingIdx = event.toolId
+          ? items.findIndex((item) => item.kind === 'tool' && item.tool.id === event.toolId)
+          : -1;
         if (existingIdx >= 0) {
           const existing = items[existingIdx] as Extract<SubAgentTraceItem, { kind: 'tool' }>;
+          const alreadySettled = existing.tool.status !== 'executing';
+          if (alreadySettled && status === 'executing') return state;
+          const endedAt =
+            status === 'executing'
+              ? undefined
+              : alreadySettled
+                ? (existing.tool.endedAt ?? now)
+                : existing.tool.startedAt !== undefined
+                  ? Math.max(existing.tool.startedAt, now)
+                  : now;
           items = items.slice();
           items[existingIdx] = {
             ...existing,
@@ -161,23 +227,27 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
               ...existing.tool,
               name: event.name || existing.tool.name,
               args: event.args !== undefined ? event.args : existing.tool.args,
-              output: event.output,
+              output: output || existing.tool.output,
               status,
               step: event.step ?? existing.tool.step,
-              endedAt: status === 'executing' ? undefined : now,
+              endedAt,
             },
           };
         } else {
+          // Ignore late tool starts for a sub-agent that has already settled.
+          if (status === 'executing' && prev?.meta && prev.meta.status !== 'running') {
+            return state;
+          }
           items = capItems([
             ...items,
             {
-              id: `tool-${event.toolId}`,
+              id: event.toolId ? `tool-${event.toolId}` : `tool-${++nextTraceItemId}`,
               kind: 'tool',
               tool: {
                 id: event.toolId,
                 name: event.name,
                 args: event.args,
-                output: event.output,
+                output,
                 status,
                 step: event.step,
                 startedAt: now,
@@ -189,20 +259,24 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
       }
 
       return {
-        entries: {
-          ...state.entries,
-          [key]: {
-            meta: prev?.meta,
-            config: prev?.config,
-            items,
-            updatedAt: now,
+        entries: pruneEntries(
+          {
+            ...state.entries,
+            [key]: {
+              meta: prev?.meta,
+              config: prev?.config,
+              items,
+              updatedAt: now,
+            },
           },
-        },
+          key
+        ),
       };
     });
   },
 
   settleSession: (sessionId, fallbackStatus, now = Date.now()) => {
+    if (!sessionId) return;
     const prefix = `${sessionId}:`;
     set((state) => {
       let changed = false;
@@ -215,6 +289,9 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
         );
         if (!metaRunning && !hasExecutingTool) continue;
         changed = true;
+        const metaEndedAt =
+          entry.meta?.endedAt ??
+          (entry.meta?.startedAt !== undefined ? Math.max(entry.meta.startedAt, now) : now);
         nextEntries[key] = {
           ...entry,
           meta: metaRunning && entry.meta
@@ -227,7 +304,7 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
                   (fallbackStatus === 'cancelled'
                     ? 'Stopped before completing.'
                     : 'Turn ended before this sub-agent finished.'),
-                endedAt: entry.meta.endedAt ?? now,
+                endedAt: metaEndedAt,
               }
             : entry.meta,
           items: hasExecutingTool
@@ -243,7 +320,10 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
                           (fallbackStatus === 'cancelled'
                             ? 'Stopped before completing.'
                             : 'Turn ended before this tool finished.'),
-                        endedAt: now,
+                        endedAt:
+                          item.tool.startedAt !== undefined
+                            ? Math.max(item.tool.startedAt, now)
+                            : now,
                       },
                     }
                   : item
@@ -257,6 +337,7 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
   },
 
   clearSession: (sessionId) => {
+    if (!sessionId) return;
     const prefix = `${sessionId}:`;
     set((state) => {
       let changed = false;
@@ -270,5 +351,9 @@ export const useSubAgentTraceStore = create<SubAgentTraceStore>((set) => ({
       }
       return changed ? { entries: nextEntries } : state;
     });
+  },
+
+  clearAll: () => {
+    set((state) => (Object.keys(state.entries).length === 0 ? state : { entries: {} }));
   },
 }));

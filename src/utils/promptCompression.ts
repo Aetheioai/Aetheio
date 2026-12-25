@@ -4,7 +4,14 @@ import { ChatMessage } from '../types';
 // the next agent turn reports exact provider usage.
 
 const calculateImageTokens = (width?: number, height?: number): number => {
-  if (!width || !height || width <= 0 || height <= 0) {
+  if (
+    !width ||
+    !height ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
     return 1000;
   }
 
@@ -18,28 +25,29 @@ const calculateImageTokens = (width?: number, height?: number): number => {
   }
 
   const minSide = Math.min(w, h);
-  if (minSide > 0) {
+  if (minSide > 768) {
     const ratio = 768 / minSide;
     w = Math.round(w * ratio);
     h = Math.round(h * ratio);
   }
 
-  const tilesX = Math.ceil(w / 512);
-  const tilesY = Math.ceil(h / 512);
+  const tilesX = Math.max(1, Math.ceil(w / 512));
+  const tilesY = Math.max(1, Math.ceil(h / 512));
   return 85 + 170 * (tilesX * tilesY);
 };
 
 const calculateAudioTokens = (duration?: number): number => {
-  if (duration === undefined || duration === null || isNaN(duration) || duration <= 0) {
+  if (duration === undefined || duration === null || !Number.isFinite(duration) || duration <= 0) {
     return 1000;
   }
   // Gemini's standard audio billing rate: 258 tokens per second
   return Math.ceil(duration * 258);
 };
 
-const INDIC_CHAR_RE = /[\u0980-\u09FF\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F]/g;
-const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3000-\u303F\u3040-\u30FF\uAC00-\uD7AF]/g;
+const INDIC_CHAR_RE = /[\u0900-\u0D7F]/g;
+const CJK_CHAR_RE = /[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/g;
 const RTL_THAI_CHAR_RE = /[\u0600-\u06FF\u0590-\u05FF\u0E00-\u0E7F]/g;
+const SURROGATE_PAIR_RE = /[\uD800-\uDBFF][\uDC00-\uDFFF]/g;
 const PDF_MIME_RE = /pdf/i;
 const SCAN_PLACEHOLDER_RE = /no (readable )?text layer|likely a scan/i;
 const MAX_PDF_BASE64_TOKENS = 50_000;
@@ -53,8 +61,9 @@ export function scriptAwareTokensForChars(text: string): number {
   const indic = (text.match(INDIC_CHAR_RE) || []).length;
   const cjk = (text.match(CJK_CHAR_RE) || []).length;
   const rtlThai = (text.match(RTL_THAI_CHAR_RE) || []).length;
-  const other = text.length - indic - cjk - rtlThai;
-  return Math.ceil(indic / 1.5 + cjk / 1 + rtlThai / 2 + other / 4);
+  const surrogatePairs = (text.match(SURROGATE_PAIR_RE) || []).length;
+  const other = Math.max(0, text.length - indic - cjk - rtlThai - surrogatePairs * 2);
+  return Math.ceil(indic / 1.5 + cjk / 1 + rtlThai / 2 + surrogatePairs * 2 + other / 4);
 }
 
 function isMediaAttachment(type?: string): boolean {
@@ -84,8 +93,18 @@ function isScanPlaceholder(type: string, textContent: string): boolean {
   return PDF_MIME_RE.test(type) && SCAN_PLACEHOLDER_RE.test(textContent);
 }
 
+function safeArgsString(args: unknown): string {
+  if (args == null) return '';
+  if (typeof args === 'string') return args;
+  try {
+    return JSON.stringify(args) || '';
+  } catch {
+    return '';
+  }
+}
+
 function attachmentTokens(file: AttachmentLike): number {
-  const type = file.type || '';
+  const type = (file.type || '').trim().toLowerCase();
   if (isMediaAttachment(type)) {
     if (type.startsWith('image/')) {
       return file.width && file.height
@@ -97,7 +116,7 @@ function attachmentTokens(file: AttachmentLike): number {
     }
     return base64MediaTokens(file.base64);
   }
-  if (file.textContent && !isScanPlaceholder(type, file.textContent)) {
+  if (file.textContent && file.textContent.trim().length > 0 && !isScanPlaceholder(type, file.textContent)) {
     return scriptAwareTokensForChars(file.textContent);
   }
   return base64MediaTokens(file.base64, PDF_MIME_RE.test(type));
@@ -108,7 +127,7 @@ export const estimateMessageTokens = (message: ChatMessage): number => {
 
   if (message.toolCalls?.length) {
     for (const tc of message.toolCalls) {
-      tokens += scriptAwareTokensForChars((tc.name || '') + (tc.args ? JSON.stringify(tc.args) : '') + (tc.output || ''));
+      tokens += scriptAwareTokensForChars((tc.name || '') + safeArgsString(tc.args) + (tc.output || ''));
     }
   }
 

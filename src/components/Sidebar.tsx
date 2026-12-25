@@ -202,11 +202,16 @@ const SidebarContent = memo(function SidebarContent({
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') setFilterMenuOpen(false);
         };
+        const onScrollOrResize = () => setFilterMenuOpen(false);
         document.addEventListener('pointerdown', onPointerDown);
         window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('resize', onScrollOrResize);
+        window.addEventListener('scroll', onScrollOrResize, true);
         return () => {
             document.removeEventListener('pointerdown', onPointerDown);
             window.removeEventListener('keydown', onKeyDown);
+            window.removeEventListener('resize', onScrollOrResize);
+            window.removeEventListener('scroll', onScrollOrResize, true);
         };
     }, [filterMenuOpen]);
 
@@ -519,9 +524,11 @@ const SidebarContent = memo(function SidebarContent({
                                 onClick={() => {
                                     const rect = filterBtnRef.current?.getBoundingClientRect();
                                     if (rect) {
+                                        const menuW = 208;
+                                        const menuH = 152;
                                         setFilterMenuPos({
-                                            top: rect.bottom + 4,
-                                            left: Math.min(rect.left, window.innerWidth - 216),
+                                            top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menuH - 8)),
+                                            left: Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8)),
                                         });
                                     }
                                     setFilterMenuOpen((open) => !open);
@@ -632,7 +639,7 @@ const SidebarContent = memo(function SidebarContent({
                                     onClick={() => {
                                         const id = projectMenu.workspaceId;
                                         setProjectMenu(null);
-                                        void nativeBridge()?.reveal(id);
+                                        void nativeBridge()?.reveal(id)?.catch(() => undefined);
                                     }}
                                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] cursor-pointer"
                                 >
@@ -743,10 +750,12 @@ const SidebarContent = memo(function SidebarContent({
                                                             return;
                                                         }
                                                         const rect = e.currentTarget.getBoundingClientRect();
+                                                        const menuW = 192;
+                                                        const menuH = 132;
                                                         setProjectMenu({
                                                             workspaceId: workspace.id,
-                                                            top: rect.bottom + 4,
-                                                            left: Math.min(rect.right - 192, window.innerWidth - 200),
+                                                            top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menuH - 8)),
+                                                            left: Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8)),
                                                         });
                                                     }}
                                                     aria-label={`More options for ${workspace.name}`}
@@ -976,6 +985,10 @@ const Sidebar: React.FC<SidebarProps> = ({
         if (drawerPanelRef.current) {
             drawerPanelRef.current.style.transform = '';
         }
+        if (!isOpen) {
+            dragStateRef.current = null;
+            setIsDrawerDragging(false);
+        }
     }, [isOpen]);
 
     const onDrawerPointerDown = useCallback((e: React.PointerEvent) => {
@@ -1002,7 +1015,11 @@ const Sidebar: React.FC<SidebarProps> = ({
             }
             st.locked = true;
             setIsDrawerDragging(true);
-            (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+            try {
+                (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+            } catch {
+                // Capture may be rejected for synthetic pointers.
+            }
         }
         // Clamp: dragging right beyond 0 resists (rubber-band at 1/3).
         st.dx = dx > 0 ? dx / 3 : dx;
@@ -1013,6 +1030,14 @@ const Sidebar: React.FC<SidebarProps> = ({
     const onDrawerPointerEnd = useCallback((e: React.PointerEvent) => {
         const st = dragStateRef.current;
         dragStateRef.current = null;
+        const target = e.currentTarget as HTMLElement;
+        try {
+            if (target.hasPointerCapture?.(e.pointerId)) {
+                target.releasePointerCapture?.(e.pointerId);
+            }
+        } catch {
+            // Capture may already have been released.
+        }
         if (!st?.locked) {
             setIsDrawerDragging(false);
             return;
@@ -1064,6 +1089,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                         onPointerMove={onDrawerPointerMove}
                         onPointerUp={onDrawerPointerEnd}
                         onPointerCancel={onDrawerPointerEnd}
+                        onLostPointerCapture={onDrawerPointerEnd}
                         style={isDrawerDragging ? { transition: 'none' } : undefined}
                         className={cn(
                             "fixed inset-y-0 left-0 h-screen h-[100dvh] w-[88%] max-w-[340px] touch-pan-y p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))]",

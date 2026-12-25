@@ -83,6 +83,7 @@ export const ContextSettings: React.FC<{ embedded?: boolean }> = ({ embedded = f
     customContextTokens,
   });
   const triggerTokens = Math.floor(windowTokens * COMPACTION_TRIGGER_RATIO);
+  const triggerPercent = Math.round(COMPACTION_TRIGGER_RATIO * 100);
 
   const selectedId = String(contextWindowPreset);
   const options = [
@@ -98,6 +99,7 @@ export const ContextSettings: React.FC<{ embedded?: boolean }> = ({ embedded = f
   ];
 
   const handleSelect = (id: string) => {
+    setCustomDraft(String(customContextTokens));
     if (id === 'custom') {
       setContext({ contextWindowPreset: 'custom' });
       return;
@@ -107,7 +109,12 @@ export const ContextSettings: React.FC<{ embedded?: boolean }> = ({ embedded = f
   };
 
   const commitCustomDraft = () => {
-    const parsed = Number(customDraft);
+    const trimmed = customDraft.trim();
+    if (!trimmed) {
+      setCustomDraft(String(customContextTokens));
+      return;
+    }
+    const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) {
       setCustomDraft(String(customContextTokens));
       return;
@@ -125,7 +132,7 @@ export const ContextSettings: React.FC<{ embedded?: boolean }> = ({ embedded = f
           title="Context"
           detail={
             <>
-              <span className="st-num">{fmt(windowTokens)}</span> tok window · compacts automatically at 90% (
+              <span className="st-num">{fmt(windowTokens)}</span> tok window · compacts automatically at {triggerPercent}% (
               <span className="st-num">{fmt(triggerTokens)}</span> tok).
             </>
           }
@@ -149,7 +156,7 @@ export const ContextSettings: React.FC<{ embedded?: boolean }> = ({ embedded = f
             <SettingsRow
               title="Context window"
               stacked
-              description="Compacts automatically at 90% of this limit using the active model."
+              description={`Compacts automatically at ${triggerPercent}% of this limit using the active model.`}
               control={
                 <div className="space-y-2.5">
                   <Segmented

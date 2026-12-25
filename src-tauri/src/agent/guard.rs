@@ -74,6 +74,7 @@ pub fn is_read_only_command(command: &str) -> bool {
         return false;
     }
 
+    let raw_tokens: Vec<&str> = cleaned.split_whitespace().collect();
     let lower = cleaned.to_lowercase();
     let tokens: Vec<&str> = lower.split_whitespace().collect();
     let Some(&first) = tokens.first() else {
@@ -104,6 +105,8 @@ pub fn is_read_only_command(command: &str) -> bool {
                 || t == "--receive-pack"
                 || t.starts_with("--receive-pack=")
                 || t == "--no-index"
+                || t == "--open-files-in-pager"
+                || t.starts_with("--open-files-in-pager=")
         });
         if unsafe_git {
             return false;
@@ -112,11 +115,19 @@ pub fn is_read_only_command(command: &str) -> bool {
             return false;
         };
         if matches!(sub, "grep" | "diff")
-            && tokens
-                .iter()
-                .skip(2)
-                .any(|&t| t == "-f" || t == "--file" || t.starts_with("--file="))
+            && raw_tokens.iter().skip(2).any(|&t| {
+                let tl = t.to_ascii_lowercase();
+                // Case-sensitive for `-f` so `-F` (--fixed-strings) stays allowed.
+                t == "-f"
+                    || (t.starts_with("-f") && !t.starts_with("--"))
+                    || tl == "--file"
+                    || tl.starts_with("--file=")
+                    || (sub == "grep" && (t == "-O" || t.starts_with("-O")))
+            })
         {
+            return false;
+        }
+        if matches!(sub, "blame" | "ls-files") && has_external_path_arg(&tokens[2..]) {
             return false;
         }
         if sub == "branch" {
@@ -125,11 +136,7 @@ pub fn is_read_only_command(command: &str) -> bool {
                 if t.starts_with('-') {
                     if matches!(
                         t,
-                        "-d" | "-m"
-                            | "-c"
-                            | "-f"
-                            | "-u"
-                            | "--delete"
+                        "--delete"
                             | "--move"
                             | "--copy"
                             | "--force"
@@ -137,6 +144,10 @@ pub fn is_read_only_command(command: &str) -> bool {
                             | "--edit-description"
                     ) || t.starts_with("--set-upstream-to")
                         || t.starts_with("--track")
+                        || (!t.starts_with("--")
+                            && t[1..]
+                                .bytes()
+                                .any(|b| matches!(b, b'd' | b'm' | b'c' | b'f' | b'u' | b't')))
                     {
                         return false;
                     }
@@ -160,7 +171,20 @@ pub fn is_read_only_command(command: &str) -> bool {
     if first == "tsc" || (first == "npx" && tokens.get(1) == Some(&"tsc")) {
         let has_noemit_false = tokens.windows(2).any(|w| w[0] == "--noemit" && w[1] == "false")
             || tokens.iter().any(|&t| t == "--noemit=false");
-        if has_noemit_false {
+        let has_unsafe_tsc = tokens.iter().any(|&t| {
+            matches!(
+                t,
+                "-b" | "--build"
+                    | "-w"
+                    | "--watch"
+                    | "--outdir"
+                    | "--outfile"
+                    | "--declarationdir"
+            ) || t.starts_with("--outdir=")
+                || t.starts_with("--outfile=")
+                || t.starts_with("--declarationdir=")
+        });
+        if has_noemit_false || has_unsafe_tsc || has_external_path_arg(&tokens[1..]) {
             return false;
         }
         return tokens
@@ -169,12 +193,14 @@ pub fn is_read_only_command(command: &str) -> bool {
     }
 
     if first == "rg" || first == "ripgrep" {
-        if tokens.iter().skip(1).any(|&t| {
-            t == "--pre"
-                || t.starts_with("--pre=")
+        if raw_tokens.iter().skip(1).any(|&t| {
+            let tl = t.to_ascii_lowercase();
+            tl == "--pre"
+                || tl.starts_with("--pre=")
                 || t == "-f"
-                || t == "--file"
-                || t.starts_with("--file=")
+                || (t.starts_with("-f") && !t.starts_with("--"))
+                || tl == "--file"
+                || tl.starts_with("--file=")
         }) {
             return false;
         }
@@ -210,15 +236,18 @@ pub fn is_read_only_command(command: &str) -> bool {
 }
 
 fn has_external_path_arg(args: &[&str]) -> bool {
+    fn strip_wrappers(s: &str) -> &str {
+        s.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ','))
+    }
     for &raw in args {
-        let t = raw.trim_matches(|c| c == '"' || c == '\'');
+        let t = strip_wrappers(raw);
         if t.is_empty() || t == "-" {
             continue;
         }
-        // Ignore PowerShell/CLI flags unless they embed a path value (`-Path=...` / `--file=...`).
+        // Ignore CLI flags unless they embed a path value (`-Path=...`, `--file=...`, `-Path:...`).
         let val = if t.starts_with('-') {
-            if let Some((_, rhs)) = t.split_once('=') {
-                rhs.trim_matches(|c| c == '"' || c == '\'')
+            if let Some((_, rhs)) = t.split_once('=').or_else(|| t.split_once(':')) {
+                strip_wrappers(rhs)
             } else {
                 continue;
             }
@@ -229,15 +258,43 @@ fn has_external_path_arg(args: &[&str]) -> bool {
             || val.starts_with('/')
             || val.starts_with('\\')
             || val.contains("$env:")
+            || val.contains("${env:")
             || val.contains("$home")
+            || val.contains("$pshome")
             || val.contains("%userprofile%")
             || val.contains("%appdata%")
+            || val.contains("%localappdata%")
+            || val.contains("%temp%")
+            || val.contains("%tmp%")
+            || val.contains("%homedrive%")
+            || val.contains("%homepath%")
+            || val.contains("%systemroot%")
+            || val.contains("%windir%")
+            || val.contains("%programdata%")
+            || val.contains("%programfiles%")
         {
             return true;
         }
-        let bytes = val.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return true;
+        if let Some((prefix, _)) = val.split_once(':') {
+            let is_drive = prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_alphabetic();
+            let is_psdrive = matches!(
+                prefix,
+                "env"
+                    | "hklm"
+                    | "hkcu"
+                    | "hkcr"
+                    | "hku"
+                    | "hkcc"
+                    | "cert"
+                    | "variable"
+                    | "function"
+                    | "alias"
+                    | "wsman"
+                    | "registry"
+            );
+            if is_drive || is_psdrive {
+                return true;
+            }
         }
         if val
             .replace('\\', "/")
@@ -748,6 +805,23 @@ mod tests {
         assert!(!is_read_only_command("ls ../other_repo"));
         assert!(is_read_only_command("cat src/main.rs"));
         assert!(is_read_only_command("rg foo src/"));
+        // Case-sensitive -F (fixed-strings) allowed, -f/-O/bundled branch flags/PSDrives/tsc emit flags blocked
+        assert!(is_read_only_command("rg -F foo src/"));
+        assert!(is_read_only_command("git grep -F foo"));
+        assert!(!is_read_only_command("rg -fpatterns.txt foo"));
+        assert!(!is_read_only_command("git grep -fsecret.txt foo"));
+        assert!(!is_read_only_command("git grep --open-files-in-pager=sh foo"));
+        assert!(!is_read_only_command("git grep -Osh foo"));
+        assert!(!is_read_only_command("git branch -df old-branch"));
+        assert!(!is_read_only_command("git blame ../other/file.rs"));
+        assert!(!is_read_only_command("npx tsc --noEmit --build"));
+        assert!(!is_read_only_command("npx tsc --noEmit --watch"));
+        assert!(!is_read_only_command("npx tsc --noEmit -p ../other/tsconfig.json"));
+        assert!(!is_read_only_command("Get-Content -Path:C:\\Users\\dev\\.ssh\\id_rsa"));
+        assert!(!is_read_only_command("Get-Content env:OPENAI_API_KEY"));
+        assert!(!is_read_only_command("Get-Content ${env:USERPROFILE}\\.aws\\credentials"));
+        assert!(!is_read_only_command("gc ('..\\secret.txt')"));
+        assert!(!is_read_only_command("ls %LOCALAPPDATA%\\foo"));
     }
     #[test]
     fn canonical_sink_counts_utf16_single_pass_and_caps_prefix() {

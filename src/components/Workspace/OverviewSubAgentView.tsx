@@ -8,12 +8,13 @@ import {
   useSubAgentTraceStore,
   type SubAgentTraceItem,
 } from '../../store/useSubAgentTraceStore';
-import { describeToolCall } from '../Chat/ToolCallBadge';
+import { describeToolCall, isToolCallExpandable } from '../Chat/ToolCallBadge';
 import { ToolMotionIcon } from '../ui/ToolMotionIcons';
 import { MemoizedMarkdown } from '../message/MemoizedMarkdown';
 import type { ToolCallItem } from '../../types';
 
 const NEAR_BOTTOM_PX = 48;
+const EMPTY_ITEMS: SubAgentTraceItem[] = [];
 
 interface OverviewSubAgentViewProps {
   sessionId: string;
@@ -56,9 +57,10 @@ const ToolEventRow: React.FC<{ tool: ToolCallItem }> = React.memo(({ tool }) => 
   const isRunning = tool.status === 'executing';
   const isError = tool.status === 'error';
   const argsText = useMemo(() => (open ? formatToolArgs(tool.args) : ''), [open, tool.args]);
-  const hasDetail = Boolean(tool.args || (tool.output && tool.output.trim()));
+  const outputText = typeof tool.output === 'string' && tool.output.trim() ? tool.output : '';
+  const hasDetail = isToolCallExpandable(tool);
   const duration =
-    tool.startedAt && tool.endedAt && tool.endedAt > tool.startedAt
+    tool.startedAt && tool.startedAt > 0 && tool.endedAt && tool.endedAt >= tool.startedAt
       ? formatElapsedSeconds(Math.max(1, Math.round((tool.endedAt - tool.startedAt) / 1000)))
       : null;
 
@@ -131,14 +133,14 @@ const ToolEventRow: React.FC<{ tool: ToolCallItem }> = React.memo(({ tool }) => 
               {argsText}
             </pre>
           )}
-          {tool.output && tool.output.trim() && (
+          {outputText && (
             <pre
               className={cn(
                 'max-h-56 overflow-auto custom-scrollbar whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.55]',
                 isError ? 'text-red-600/90 dark:text-red-400/90' : 'text-[var(--color-text-secondary)]'
               )}
             >
-              {tool.output}
+              {outputText}
             </pre>
           )}
         </div>
@@ -180,7 +182,7 @@ export const OverviewSubAgentView: React.FC<OverviewSubAgentViewProps> = ({
   const entry = useSubAgentTraceStore((state) => state.entries[key]);
   const meta = entry?.meta;
   const config = entry?.config;
-  const items = entry?.items ?? [];
+  const items = entry?.items ?? EMPTY_ITEMS;
 
   const configSummary = useMemo(() => {
     if (!config) return '';
@@ -197,7 +199,7 @@ export const OverviewSubAgentView: React.FC<OverviewSubAgentViewProps> = ({
   const isFailed = meta?.status === 'failed';
   const isCancelled = meta?.status === 'cancelled';
   const isCompleted = meta?.status === 'completed';
-  const now = useLiveNow(Boolean(isRunning));
+  const now = useLiveNow(Boolean(isRunning && meta?.startedAt && meta.startedAt > 0));
 
   const [promptOpen, setPromptOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
@@ -207,6 +209,23 @@ export const OverviewSubAgentView: React.FC<OverviewSubAgentViewProps> = ({
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  // OverviewPanel reuses this component across tab/session switches without a key.
+  useEffect(() => {
+    window.clearTimeout(copyTimerRef.current);
+    setPromptOpen(false);
+    setCopiedReport(false);
+    setShowJumpToBottom(false);
+    stickRef.current = true;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [key]);
+
+  useEffect(() => {
+    if (!isRunning) {
+      setShowJumpToBottom(false);
+    }
+  }, [isRunning]);
 
   const title = (meta?.label || '').trim() || (meta?.task || '').trim() || 'Sub-agent';
   const duration = formatDuration(meta?.startedAt, meta?.endedAt, isRunning ? now : undefined);
@@ -252,7 +271,7 @@ export const OverviewSubAgentView: React.FC<OverviewSubAgentViewProps> = ({
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [updateSignature, items.length]);
+  }, [items, updateSignature, key]);
 
   const handleCopyReport = async () => {
     if (!meta?.report) return;

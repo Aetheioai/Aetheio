@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -43,7 +43,7 @@ import { WorkspaceImagePreview } from './WorkspaceImagePreview';
 import { WorkspaceMarkdownPreview } from './WorkspaceMarkdownPreview';
 import { WorkspaceCodePreview } from './WorkspaceCodePreview';
 import { WorkspaceDiffViewer } from './WorkspaceDiffViewer';
-import { changeKindLabel, FileIcon, type UnifiedChangeItem } from './workspaceHelpers';
+import { changeKindLabel, countTextLines, FileIcon, type UnifiedChangeItem } from './workspaceHelpers';
 
 type ViewMode = 'preview' | 'code' | 'diff';
 
@@ -109,7 +109,8 @@ function buildInlineSrcDoc(code: string, isDark: boolean): string {
 function useWorkspaceBinaryBytes(
   sessionId: string,
   path: string | null,
-  enabled: boolean
+  enabled: boolean,
+  version = 0
 ): {
   bytes: Uint8Array | null;
   url: string | null;
@@ -162,9 +163,9 @@ function useWorkspaceBinaryBytes(
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [enabled, path, sessionId, retryKey]);
+  }, [enabled, path, sessionId, version, retryKey]);
 
-  const retry = () => setRetryKey((k) => k + 1);
+  const retry = useCallback(() => setRetryKey((k) => k + 1), []);
 
   return { bytes, url, loading, error, retry };
 }
@@ -310,6 +311,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
   }, []);
   const [pathMenuOpen, setPathMenuOpen] = useState(false);
   const pathMenuRef = useRef<HTMLDivElement>(null);
+  const appliedInitialDiffKeyRef = useRef<string | null>(null);
   const [htmlBundle, setHtmlBundle] = useState<{
     key: string;
     html: string | null;
@@ -334,18 +336,24 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPathMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPathMenuOpen(false);
+      }
     };
     window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [pathMenuOpen]);
 
   useEffect(() => {
+    appliedInitialDiffKeyRef.current = null;
     if (initialView === 'diff' && fileChange) {
+      appliedInitialDiffKeyRef.current = `${path}:${initialView}`;
       setMode('diff');
     } else if (supportsPreviewAndCode) {
       setMode('preview');
@@ -356,11 +364,14 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
     setReloadKey(0);
   }, [path, initialView, supportsPreviewAndCode]);
 
+  // Apply deferred initialView="diff" once when fileChange loads, without snapping back after user toggles mode.
   useEffect(() => {
-    if (initialView === 'diff' && fileChange) {
-      setMode('diff');
-    }
-  }, [initialView, fileChange]);
+    if (initialView !== 'diff' || !fileChange) return;
+    const key = `${path}:${initialView}`;
+    if (appliedInitialDiffKeyRef.current === key) return;
+    appliedInitialDiffKeyRef.current = key;
+    setMode('diff');
+  }, [path, initialView, fileChange]);
 
   useEffect(() => {
     if (mode === 'diff' && fileChange?.source === 'git' && !fileChange.diffText) {
@@ -368,10 +379,10 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
     }
   }, [mode, fileChange?.source, fileChange?.diffText, path, onRequestDiff]);
 
+  const bundleKey = `${sessionId}:${path}`;
   useEffect(() => {
     if (!isHtml || mode !== 'preview') return;
     let cancelled = false;
-    const bundleKey = `${sessionId}:${path}`;
     setHtmlBundle((prev) =>
       prev.key === bundleKey
         ? { ...prev, loading: prev.html === null, error: null }
@@ -394,11 +405,21 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isHtml, mode, path, sessionId, reloadKey, previewVersion]);
+  }, [bundleKey, isHtml, mode, path, sessionId, reloadKey, previewVersion]);
+
+  const isCurrentBundle = htmlBundle.key === bundleKey;
+  const currentHtmlLoading = isCurrentBundle ? htmlBundle.loading : isHtml && mode === 'preview';
+  const currentHtmlError = isCurrentBundle ? htmlBundle.error : null;
+  const currentHtml = isCurrentBundle ? htmlBundle.html : null;
 
   const needsBinaryBytes =
     Boolean(documentKind) || artifactKind === 'audio' || artifactKind === 'video';
-  const binary = useWorkspaceBinaryBytes(sessionId, path, needsBinaryBytes);
+  const binary = useWorkspaceBinaryBytes(
+    sessionId,
+    path,
+    needsBinaryBytes,
+    reloadKey + previewVersion
+  );
 
   const handleCopyPath = async () => {
     if (await copyText(path)) {
@@ -434,7 +455,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
   };
 
   const showModeToggle = supportsPreviewAndCode || Boolean(fileChange);
-  const segments = useMemo(() => path.split('/').filter(Boolean), [path]);
+  const segments = useMemo(() => path.replace(/\\/g, '/').split('/').filter(Boolean), [path]);
   const dirSegments = segments.slice(0, -1);
   const fileName = segments[segments.length - 1] ?? path;
   const rootLabel = isAttachedFolder ? activeFolderLabel : 'workspace';
@@ -447,7 +468,10 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
     artifactKind !== 'audio' &&
     artifactKind !== 'video';
   const codeLanguage = showCodeMeta ? workspaceCodeLanguage(path) : '';
-  const codeLineCount = showCodeMeta && content ? (content === '' ? 0 : content.split('\n').length) : 0;
+  const codeLineCount = useMemo(
+    () => (showCodeMeta && content ? countTextLines(content) : 0),
+    [showCodeMeta, content]
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
@@ -653,7 +677,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
               aria-label="Reload preview"
               className="w-6 h-6 flex items-center justify-center rounded text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer shrink-0"
             >
-              <RefreshCw size={12} className={cn(htmlBundle.loading && 'animate-spin')} />
+              <RefreshCw size={12} className={cn(currentHtmlLoading && 'animate-spin')} />
             </button>
           </>
         )}
@@ -698,7 +722,10 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
         {onRefresh && !(isHtml && mode === 'preview') && (
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={() => {
+              setReloadKey((k) => k + 1);
+              onRefresh();
+            }}
             title="Refresh file"
             aria-label="Refresh file"
             className="w-6 h-6 flex items-center justify-center rounded text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer shrink-0 transition-colors"
@@ -757,15 +784,15 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
           />
         )
       ) : isHtml && mode === 'preview' ? (
-        htmlBundle.loading ? (
+        currentHtmlLoading ? (
           <div className="flex-1 flex items-center justify-center gap-2 text-[11.5px] text-[var(--color-text-tertiary)]">
             <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
             Building preview…
           </div>
-        ) : htmlBundle.error ? (
+        ) : currentHtmlError ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center">
             <p className="text-[12.5px] font-medium text-[var(--color-text-primary)]">Preview unavailable</p>
-            <p className="text-[11px] text-[var(--color-text-tertiary)] max-w-xs">{htmlBundle.error}</p>
+            <p className="text-[11px] text-[var(--color-text-tertiary)] max-w-xs">{currentHtmlError}</p>
             <button
               type="button"
               onClick={() => setReloadKey((k) => k + 1)}
@@ -777,14 +804,14 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
           </div>
         ) : (
           <SandboxedHtmlFrame
-            srcDoc={htmlBundle.html ?? ''}
+            srcDoc={currentHtml ?? ''}
             title={path}
             viewport={viewport}
             reloadKey={reloadKey}
           />
         )
       ) : isSvg && mode === 'preview' ? (
-        <WorkspaceImagePreview sessionId={sessionId} path={path} />
+        <WorkspaceImagePreview sessionId={sessionId} path={path} version={reloadKey + previewVersion} />
       ) : documentKind ? (
         <div className="flex-1 min-h-0 overflow-auto bg-[var(--color-bg-secondary)]/50 custom-scrollbar">
           {binary.loading ? (
@@ -841,7 +868,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
             <div className="w-full max-w-sm rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)]/50 p-4 flex flex-col gap-3">
               <div className="flex items-center gap-2.5 text-[12px] font-medium text-[var(--color-text-primary)]">
                 <Music2 size={16} className="text-[var(--color-brand-primary)] shrink-0" />
-                <span className="truncate">{path.split('/').pop()}</span>
+                <span className="truncate">{path.split(/[\\/]/).pop()}</span>
               </div>
               <audio src={binary.url} controls className="w-full h-9" preload="metadata" />
             </div>
@@ -861,7 +888,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
         </div>
       ) : isBinary ? (
         previewKind === 'image' ? (
-          <WorkspaceImagePreview sessionId={sessionId} path={path} />
+          <WorkspaceImagePreview sessionId={sessionId} path={path} version={reloadKey + previewVersion} />
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
             <div className="w-12 h-12 rounded-2xl flex items-center justify-center border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)] mb-4">
@@ -927,7 +954,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
           </div>
         </div>
       ) : isMarkdown && mode === 'preview' ? (
-        <WorkspaceMarkdownPreview content={content} path={path} />
+        <WorkspaceMarkdownPreview sessionId={sessionId} content={content} path={path} />
       ) : (
         <WorkspaceCodePreview content={content} path={path} hideHeader wrapLines={wrapLines} />
       )}
@@ -962,8 +989,16 @@ export const UnifiedInlineArtifactViewer: React.FC<{
   const [wrapLines, setWrapLines] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [svgUrl, setSvgUrl] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isDark, setIsDark] = useState(() => isDarkTheme());
+
+  useEffect(() => {
+    setMode(canPreview ? 'preview' : 'code');
+    setViewport('desktop');
+    setWrapLines(false);
+    setReloadKey(0);
+  }, [artifact.id, canPreview]);
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -983,16 +1018,18 @@ export const UnifiedInlineArtifactViewer: React.FC<{
   }, []);
 
   const srcDoc = useMemo(() => (isHtml ? buildInlineSrcDoc(code, isDark) : ''), [code, isDark, isHtml]);
-  const svgUrl = useMemo(() => {
-    if (!isSvg || !code) return null;
-    return URL.createObjectURL(new Blob([code], { type: 'image/svg+xml' }));
-  }, [code, isSvg]);
 
   useEffect(() => {
+    if (!isSvg || !code) {
+      setSvgUrl(null);
+      return;
+    }
+    const nextUrl = URL.createObjectURL(new Blob([code], { type: 'image/svg+xml' }));
+    setSvgUrl(nextUrl);
     return () => {
-      if (svgUrl) URL.revokeObjectURL(svgUrl);
+      URL.revokeObjectURL(nextUrl);
     };
-  }, [svgUrl]);
+  }, [code, isSvg]);
 
   const handleCopy = async () => {
     if (!code) return;
@@ -1217,6 +1254,15 @@ export const UnifiedInlineArtifactViewer: React.FC<{
   );
 };
 
+function isHttpPreviewUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function isLocalhostPreviewUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -1236,6 +1282,7 @@ export const UnifiedLivePreviewViewer: React.FC<{
 }> = ({ url, isFullscreen = false, onToggleFullscreen }) => {
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [reloadKey, setReloadKey] = useState(0);
+  const safeUrl = isHttpPreviewUrl(url);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
@@ -1280,15 +1327,17 @@ export const UnifiedLivePreviewViewer: React.FC<{
         >
           <RefreshCw size={12} />
         </button>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open in browser"
-          className="w-6 h-6 flex items-center justify-center rounded text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
-        >
-          <ExternalLink size={12} />
-        </a>
+        {safeUrl && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open in browser"
+            className="w-6 h-6 flex items-center justify-center rounded text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
+          >
+            <ExternalLink size={12} />
+          </a>
+        )}
         {onToggleFullscreen && (
           <button
             type="button"
@@ -1301,13 +1350,24 @@ export const UnifiedLivePreviewViewer: React.FC<{
           </button>
         )}
       </div>
-      <SandboxedHtmlFrame
-        src={url}
-        title={url}
-        viewport={viewport}
-        reloadKey={reloadKey}
-        allowSameOrigin={isLocalhostPreviewUrl(url)}
-      />
+      {safeUrl ? (
+        <SandboxedHtmlFrame
+          src={url}
+          title={url}
+          viewport={viewport}
+          reloadKey={reloadKey}
+          allowSameOrigin={isLocalhostPreviewUrl(url)}
+        />
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center">
+          <p className="text-[12.5px] font-medium text-[var(--color-text-primary)]">
+            Preview unavailable
+          </p>
+          <p className="text-[11px] text-[var(--color-text-tertiary)] max-w-xs">
+            Only HTTP and HTTPS preview URLs can be opened here.
+          </p>
+        </div>
+      )}
     </div>
   );
 };

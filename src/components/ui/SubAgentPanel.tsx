@@ -274,7 +274,9 @@ export const SubAgentPanel: React.FC<{
   const batches = useMemo(() => (subAgents ? groupByBatch(subAgents) : []), [subAgents]);
   // Status alone decides liveness: a reloaded turn can settle while a row is
   // still marked running, and gating on isLoading froze every duration.
-  const anyRunning = Boolean(subAgents?.some((agent) => agent.status === 'running'));
+  const anyRunning = Boolean(
+    subAgents?.some((agent) => agent.status === 'running' && agent.startedAt && agent.startedAt > 0)
+  );
   const now = useLiveNow(anyRunning);
 
   if (!hasRuns) return null;
@@ -291,21 +293,29 @@ export const SubAgentPanel: React.FC<{
         const settledCount = completedCount + failedCount + cancelledCount;
         const batchRunning = runningCount > 0;
 
-        let summary = `${effectiveTotal} sub-agents`;
+        const plural = (n: number) => (n === 1 ? 'sub-agent' : 'sub-agents');
+        let summary: string;
         if (batchRunning) {
-          summary = `${settledCount}/${effectiveTotal} sub-agents done`;
-        } else if (failedCount > 0 && completedCount > 0) {
-          summary = `${completedCount}/${effectiveTotal} done · ${failedCount} failed`;
-        } else if (failedCount > 0) {
-          summary = `${failedCount} sub-agents failed`;
-        } else if (cancelledCount > 0 && completedCount === 0) {
-          summary = `${cancelledCount} sub-agents cancelled`;
+          summary =
+            failedCount > 0 || cancelledCount > 0
+              ? `${settledCount}/${effectiveTotal} finished`
+              : `${settledCount}/${effectiveTotal} ${plural(effectiveTotal)} done`;
+        } else if (completedCount === effectiveTotal) {
+          summary = `${completedCount} ${plural(completedCount)} done`;
+        } else if (failedCount === effectiveTotal) {
+          summary = `${failedCount} ${plural(failedCount)} failed`;
+        } else if (cancelledCount === effectiveTotal) {
+          summary = `${cancelledCount} ${plural(cancelledCount)} cancelled`;
         } else {
-          summary = `${completedCount} sub-agents done`;
+          const parts: string[] = [];
+          if (completedCount > 0) parts.push(`${completedCount}/${effectiveTotal} done`);
+          if (failedCount > 0) parts.push(`${failedCount} failed`);
+          if (cancelledCount > 0) parts.push(`${cancelledCount} cancelled`);
+          summary = parts.length > 0 ? parts.join(' · ') : `${effectiveTotal} ${plural(effectiveTotal)}`;
         }
 
         const earliestStart = batch.agents.reduce<number | undefined>(
-          (min, a) => (a.startedAt && (!min || a.startedAt < min) ? a.startedAt : min),
+          (min, a) => (a.startedAt && a.startedAt > 0 && (!min || a.startedAt < min) ? a.startedAt : min),
           undefined
         );
         const latestEnd = batchRunning

@@ -11,9 +11,10 @@ import { useChatStore } from '../store/useChatStore';
 import { usePermissionStore } from '../store/usePermissionStore';
 import type { CompactionInfo } from '../services/contextCompaction';
 import { estimatePayloadTokens } from '../utils/promptCompression';
-import { publishContextUsage, seedContextUsage } from '../store/useContextUsageStore';
+import { publishContextUsage, seedContextUsage, useContextUsageStore } from '../store/useContextUsageStore';
 import { clearTurnStatus } from '../store/useTurnStatusStore';
 import { getConfiguredContextWindow } from '../store/useContextStore';
+import { useSubAgentTraceStore } from '../store/useSubAgentTraceStore';
 import { compactTauriAgent } from '../services/chat-engine/tauriAgent';
 import {
   ChatMessage,
@@ -382,7 +383,13 @@ export function useChatExecution({
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
 
-  const { handleSendMessage, handleRetry, resumeQueuedMessage, cancelQueuedSends } = useChatTurnRunner({
+  const {
+    handleSendMessage,
+    handleRetry,
+    resumeQueuedMessage,
+    cancelQueuedSends,
+    hasPendingQueuedSend,
+  } = useChatTurnRunner({
     activeChatId,
     activeChatIdRef,
     activeSession,
@@ -447,24 +454,34 @@ export function useChatExecution({
       }
       usePermissionStore.getState().clearSessionRequests(targetId);
       useChatStore.getState().setSessionGenerating(targetId, false);
+      useSubAgentTraceStore.getState().settleSession(targetId, 'cancelled');
       finalizeInFlightMessages(targetId);
+      cancelQueuedSends(targetId);
       // Stopping ends the turn, so the next queued message starts now.
       resumeQueuedMessage(targetId);
-    } else if (!targetId) {
+    } else if (targetId) {
+      // If a queued message was already dequeued and waiting to fire (e.g.
+      // stop/delete during the drain window), cancel it so it cannot run.
+      cancelQueuedSends(targetId);
+    } else {
       // Only a stop with no target at all falls back to stopping everything;
       // a named chat that merely has no live controller must not touch the
       // background chats.
+      cancelQueuedSends();
       const entries = Array.from(generationControllersRef.current.entries());
       generationControllersRef.current.clear();
       for (const [id, controller] of entries) {
         controller.abort();
         usePermissionStore.getState().clearSessionRequests(id);
         useChatStore.getState().setSessionGenerating(id, false);
+        useChatStore.getState().clearQueuedMessages(id);
+        useSubAgentTraceStore.getState().settleSession(id, 'cancelled');
         finalizeInFlightMessages(id);
       }
       useChatStore.getState().clearAllGeneratingSessions();
+      useChatStore.setState({ queuedMessages: {} });
     }
-  }, [finalizeInFlightMessages, resumeQueuedMessage]);
+  }, [finalizeInFlightMessages, resumeQueuedMessage, cancelQueuedSends]);
 
   const handleStopAllGenerations = useCallback(() => {
     cancelQueuedSends();
@@ -472,6 +489,7 @@ export function useChatExecution({
       controller.abort();
       usePermissionStore.getState().clearSessionRequests(id);
       useChatStore.getState().clearQueuedMessages(id);
+      useSubAgentTraceStore.getState().settleSession(id, 'cancelled');
       finalizeInFlightMessages(id);
     }
     generationControllersRef.current.clear();
@@ -566,30 +584,48 @@ export function useChatExecution({
   const compactChatNow = useCallback(async () => {
     if (!authUser || !activeChatId) return;
     if (compactingRef.current || isCompacting) return;
-    if (useChatStore.getState().generatingSessionIds[activeChatId]) {
+    const targetChatId = activeChatId;
+    if (
+      useChatStore.getState().generatingSessionIds[targetChatId] ||
+      generationControllersRef.current.has(targetChatId) ||
+      hasPendingQueuedSend(targetChatId)
+    ) {
       showToast('Stop the current reply before compacting.', 'warning');
       return;
     }
     compactingRef.current = true;
+    let claimedGenerating = false;
     try {
       const timeline =
         displayedMessagesRef.current.length > 0
           ? displayedMessagesRef.current
-          : await dbService.getMessages(activeChatId);
+          : await dbService.getMessages(targetChatId);
       if (timeline.length === 0) {
         showToast('Nothing to compact yet — start chatting first.', 'info');
         return;
       }
+      // Re-check after awaiting history: a turn may have started meanwhile.
+      if (
+        useChatStore.getState().generatingSessionIds[targetChatId] ||
+        generationControllersRef.current.has(targetChatId) ||
+        hasPendingQueuedSend(targetChatId)
+      ) {
+        showToast('Stop the current reply before compacting.', 'warning');
+        return;
+      }
+      // Hold the session busy so new sends queue instead of racing compaction.
+      useChatStore.getState().setSessionGenerating(targetChatId, true);
+      claimedGenerating = true;
       setIsCompacting(true);
-      publishContextUsage(activeChatId, { compacting: true, mode: 'agent' });
-      const { compacted } = await compactTauriAgent(activeChatId);
+      publishContextUsage(targetChatId, { compacting: true, mode: 'agent' });
+      const { compacted } = await compactTauriAgent(targetChatId);
       if (compacted) {
         // Pi does not expose the post-compaction projection here; drop the
         // stale fill so the meter reads "Compacted" rather than an old %,
         // and the next turn reports the real size.
-        publishContextUsage(activeChatId, { compacting: false, compactedAt: Date.now(), usedTokens: 0 });
+        publishContextUsage(targetChatId, { compacting: false, compactedAt: Date.now(), usedTokens: 0 });
       } else {
-        publishContextUsage(activeChatId, { compacting: false });
+        publishContextUsage(targetChatId, { compacting: false });
       }
       showToast(
         compacted
@@ -602,11 +638,19 @@ export function useChatExecution({
     } finally {
       compactingRef.current = false;
       setIsCompacting(false);
-      // Releasing the meter here keeps a failed or throwing pass from leaving
-      // the meter stuck on "compacting".
-      publishContextUsage(activeChatId, { compacting: false });
+      if (claimedGenerating && !generationControllersRef.current.has(targetChatId)) {
+        useChatStore.getState().setSessionGenerating(targetChatId, false);
+        if (sessionsRef.current.some((s) => s.id === targetChatId)) {
+          resumeQueuedMessage(targetChatId);
+        }
+      }
+      // Only release when the usage entry still exists so a deleted chat is not
+      // recreated in useContextUsageStore after compaction settles.
+      if (useContextUsageStore.getState().sessions[targetChatId]?.compacting) {
+        publishContextUsage(targetChatId, { compacting: false });
+      }
     }
-  }, [authUser, activeChatId, isCompacting, showToast]);
+  }, [authUser, activeChatId, isCompacting, showToast, hasPendingQueuedSend, resumeQueuedMessage]);
 
   const resetAllMessages = useCallback(() => {
     setMessages([]);

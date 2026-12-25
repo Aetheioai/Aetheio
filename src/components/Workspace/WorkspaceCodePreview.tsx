@@ -4,8 +4,10 @@ import { cn } from '../../lib/utils';
 import { highlightCode } from '../MarkdownRenderers';
 import { workspaceCodeLanguage } from '../../services/workspace/previewKinds';
 import { copyText } from '../../utils/clipboard';
+import { countTextLines } from './workspaceHelpers';
 
 const MAX_GUTTER_LINES = 5000;
+const MAX_HIGHLIGHT_CHARS = 150_000;
 
 export const WorkspaceCodePreview: React.FC<{
   content: string;
@@ -24,14 +26,18 @@ export const WorkspaceCodePreview: React.FC<{
   const language = workspaceCodeLanguage(path);
   const effectiveWrap = wrapLines ?? internalWrap;
 
-  const lineCount = useMemo(() => (content === '' ? 0 : content.split(/\r\n|\r|\n/).length), [content]);
+  const lineCount = useMemo(() => countTextLines(content), [content]);
   const isTruncatedGutter = lineCount > MAX_GUTTER_LINES;
+  const isHighlightSkipped = content.length > MAX_HIGHLIGHT_CHARS;
   const gutterText = useMemo(() => {
     const count = Math.min(lineCount, MAX_GUTTER_LINES);
     if (count <= 0) return '';
     return Array.from({ length: count }, (_, i) => String(i + 1)).join('\n');
   }, [lineCount]);
-  const highlighted = useMemo(() => highlightCode(content, language), [content, language]);
+  const highlighted = useMemo(
+    () => (isHighlightSkipped ? content : highlightCode(content, language)),
+    [content, language, isHighlightSkipped]
+  );
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -132,6 +138,11 @@ export const WorkspaceCodePreview: React.FC<{
             <code>{highlighted}</code>
           </pre>
         </div>
+        {isHighlightSkipped && (
+          <div className="px-3.5 pb-1 text-[10.5px] text-[var(--color-text-tertiary)]">
+            Syntax highlighting disabled for large files.
+          </div>
+        )}
         {!effectiveWrap && isTruncatedGutter && (
           <div className="px-3.5 pb-3 text-[10.5px] text-[var(--color-text-tertiary)]">
             Line numbers shown for the first {MAX_GUTTER_LINES.toLocaleString()} of {lineCount.toLocaleString()} lines.

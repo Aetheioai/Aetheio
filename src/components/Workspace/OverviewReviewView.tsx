@@ -95,10 +95,14 @@ const ReviewAccordionItem = memo<{
   useEffect(() => {
     if (!confirmRevert) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setConfirmRevert(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmRevert(false);
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [confirmRevert]);
 
   const marker = changeMarker(item.kind);
@@ -209,7 +213,7 @@ const ReviewAccordionItem = memo<{
               'w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-border-strong)]',
               copiedPath
                 ? 'text-[var(--color-brand-primary)]'
-                : 'text-[var(--color-text-tertiary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]'
+                : 'text-[var(--color-text-tertiary)] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]'
             )}
           >
             {copiedPath ? <Check size={11.5} strokeWidth={2} /> : <Copy size={11} strokeWidth={1.8} />}
@@ -229,7 +233,7 @@ const ReviewAccordionItem = memo<{
                 'w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-border-strong)]',
                 confirmRevert
                   ? 'text-red-600 dark:text-red-400 bg-red-500/10'
-                  : 'text-[var(--color-text-tertiary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10'
+                  : 'text-[var(--color-text-tertiary)] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10'
               )}
             >
               <RotateCcw size={11.5} strokeWidth={1.8} />
@@ -400,18 +404,19 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
     return { additions, deletions };
   }, [filteredChanges]);
 
+  const expandedPathsRef = useRef(expandedPaths);
+  expandedPathsRef.current = expandedPaths;
+
   const togglePath = useCallback(
     (path: string) => {
-      setExpandedPaths((prev) => {
-        const opening = !prev[path];
-        if (opening) {
-          const item = changes.find((entry) => entry.path === path);
-          if (item && item.source === 'git' && !item.diffText) {
-            onRequestDiff?.(path);
-          }
+      const opening = !expandedPathsRef.current[path];
+      if (opening) {
+        const item = changes.find((entry) => entry.path === path);
+        if (item && item.source === 'git' && !item.diffText) {
+          onRequestDiff?.(path);
         }
-        return { ...prev, [path]: opening };
-      });
+      }
+      setExpandedPaths((prev) => ({ ...prev, [path]: opening }));
     },
     [changes, onRequestDiff]
   );

@@ -6,9 +6,10 @@
  */
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useChatExecution } from './useChatExecution';
 import { useChatStore } from '../store/useChatStore';
+import { subAgentTraceKey, useSubAgentTraceStore } from '../store/useSubAgentTraceStore';
 import { Sender, type ChatMessage } from '../types';
 
 type Execution = ReturnType<typeof useChatExecution>;
@@ -49,6 +50,7 @@ const queuedMessage: ChatMessage = {
 describe('handleStopGeneration', () => {
   beforeEach(() => {
     useChatStore.setState({ generatingSessionIds: {}, queuedMessages: {} });
+    useSubAgentTraceStore.getState().clearAll();
   });
 
   it('aborts only the named chat and dequeues its queued message', () => {
@@ -60,6 +62,17 @@ describe('handleStopGeneration', () => {
     useChatStore.getState().setSessionGenerating('chat-a', true);
     useChatStore.getState().setSessionGenerating('chat-b', true);
     useChatStore.getState().enqueueQueuedMessage('chat-a', queuedMessage);
+    useSubAgentTraceStore.getState().setMeta('chat-a', {
+      batchId: 'b1',
+      id: 'a1',
+      kind: 'explorer',
+      label: 'Scout',
+      task: 'search',
+      status: 'running',
+      steps: 1,
+      toolCalls: 0,
+      batchTotal: 1,
+    });
 
     execution.handleStopGeneration('chat-a');
 
@@ -67,6 +80,8 @@ describe('handleStopGeneration', () => {
     expect(background.signal.aborted).toBe(false);
     expect(useChatStore.getState().generatingSessionIds).toEqual({ 'chat-b': true });
     expect(useChatStore.getState().queuedMessages['chat-a']).toBeUndefined();
+    const settled = useSubAgentTraceStore.getState().entries[subAgentTraceKey('chat-a', 'b1', 'a1')];
+    expect(settled?.meta?.status).toBe('cancelled');
   });
 
   it('leaves background chats alone when the named chat has no controller', () => {
@@ -79,6 +94,49 @@ describe('handleStopGeneration', () => {
 
     expect(background.signal.aborted).toBe(false);
     expect(useChatStore.getState().generatingSessionIds['chat-b']).toBe(true);
+  });
+
+  it('cancels a pending queued send during the drain window when stopped without a controller', () => {
+    vi.useFakeTimers();
+    try {
+      const execution = renderExecution();
+      const active = new AbortController();
+      execution.generationControllersRef.current.set('chat-a', active);
+      useChatStore.getState().setSessionGenerating('chat-a', true);
+      useChatStore.getState().enqueueQueuedMessage('chat-a', queuedMessage);
+
+      // First stop aborts active turn and schedules queuedMessage on setTimeout(0).
+      execution.handleStopGeneration('chat-a');
+      expect(execution.generationControllersRef.current.has('chat-a')).toBe(false);
+
+      // Second stop (or delete) before the timer fires must cancel the pending send.
+      execution.handleStopGeneration('chat-a');
+      vi.runAllTimers();
+
+      expect(useChatStore.getState().generatingSessionIds['chat-a']).toBeUndefined();
+      expect(execution.generationControllersRef.current.has('chat-a')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears all queued messages when called with no target', () => {
+    const execution = renderExecution();
+    const a = new AbortController();
+    const b = new AbortController();
+    execution.generationControllersRef.current.set('chat-a', a);
+    execution.generationControllersRef.current.set('chat-b', b);
+    useChatStore.getState().setSessionGenerating('chat-a', true);
+    useChatStore.getState().setSessionGenerating('chat-b', true);
+    useChatStore.getState().enqueueQueuedMessage('chat-a', queuedMessage);
+    useChatStore.getState().enqueueQueuedMessage('chat-b', queuedMessage);
+
+    execution.handleStopGeneration();
+
+    expect(a.signal.aborted).toBe(true);
+    expect(b.signal.aborted).toBe(true);
+    expect(useChatStore.getState().queuedMessages).toEqual({});
+    expect(useChatStore.getState().generatingSessionIds).toEqual({});
   });
 
   it('clears all queued messages in handleStopAllGenerations', () => {

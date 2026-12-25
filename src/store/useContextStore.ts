@@ -2,13 +2,13 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
 // ── Context window user settings ─────────────────────────────────────────────
-// Single global context window setting with automatic compaction at 90%.
+// Single global context window setting with automatic compaction at 82%.
 
 export const CONTEXT_WINDOW_PRESETS = [128_000, 272_000, 512_000, 1_000_000] as const;
 export type ContextWindowPreset = (typeof CONTEXT_WINDOW_PRESETS)[number] | 'custom';
 
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 272_000;
-export const COMPACTION_TRIGGER_RATIO = 0.9;
+export const COMPACTION_TRIGGER_RATIO = 0.82;
 
 export const CONTEXT_LIMITS = {
   contextWindowTokens: { min: 32_000, max: 2_000_000, step: 1_000 },

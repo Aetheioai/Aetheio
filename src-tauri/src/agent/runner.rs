@@ -307,13 +307,23 @@ pub struct TurnLease {
     released: bool,
 }
 
+fn release_slot(guard: &mut CoordState, session_id: &str, notify: &Arc<Notify>) {
+    let is_owner = guard
+        .active
+        .get(session_id)
+        .is_some_and(|slot| Arc::ptr_eq(&slot.notify, notify));
+    if is_owner {
+        guard.active.remove(session_id);
+        guard.steering.remove(session_id);
+    }
+    notify.notify_waiters();
+}
+
 impl TurnLease {
     pub async fn release(mut self) {
         self.released = true;
         let mut guard = self.state.lock().await;
-        guard.active.remove(&self.session_id);
-        guard.steering.remove(&self.session_id);
-        self.notify.notify_waiters();
+        release_slot(&mut guard, &self.session_id, &self.notify);
     }
 }
 
@@ -323,15 +333,14 @@ impl Drop for TurnLease {
             return;
         }
         if let Ok(mut guard) = self.state.try_lock() {
-            guard.active.remove(&self.session_id);
-            self.notify.notify_waiters();
+            release_slot(&mut guard, &self.session_id, &self.notify);
         } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let state = Arc::clone(&self.state);
             let session_id = self.session_id.clone();
             let notify = Arc::clone(&self.notify);
             handle.spawn(async move {
-                state.lock().await.active.remove(&session_id);
-                notify.notify_waiters();
+                let mut guard = state.lock().await;
+                release_slot(&mut guard, &session_id, &notify);
             });
         }
     }
@@ -623,6 +632,7 @@ fn emit_chunk(app: &AppHandle, turn_id: &str, session_id: &str, chunk: PiTurnChu
 fn emit_context_usage_event(
     app: &AppHandle,
     session_id: &str,
+    turn_id: &str,
     window_tokens: u64,
     compacting: bool,
     compacted_at: Option<i64>,
@@ -631,6 +641,7 @@ fn emit_context_usage_event(
         "agent:context:usage",
         &ContextUsageEvent {
             session_id: session_id.to_string(),
+            turn_id: Some(turn_id.to_string()),
             mode: "agent".to_string(),
             window_tokens,
             compacting,
@@ -904,7 +915,8 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
     }
     let window_tokens = route.context_window.unwrap_or(128_000);
     let overhead_tokens = (system_prompt.len() as u64).div_ceil(4) + estimate_tools_tokens(&tools);
-    let trigger_tokens = ((window_tokens as f64 * 0.78) as u64)
+    // Keep hard trimming above AUTO_COMPACT_RATIO so summarization runs before dropping history.
+    let trigger_tokens = ((window_tokens as f64 * 0.90) as u64)
         .saturating_sub(overhead_tokens)
         .max(2_048);
     if !input.instructions.trim().is_empty() {
@@ -1006,7 +1018,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                 )
             {
                 *compacted_last_step = true;
-                emit_context_usage_event(app, &input.session_id, window_tokens, true, None);
+                emit_context_usage_event(app, &input.session_id, turn_id, window_tokens, true, None);
                 let to_summarize = &messages[..messages.len().saturating_sub(AUTO_COMPACT_KEEP_RECENT)];
                 let raw_transcript = prepare_compaction_transcript(to_summarize);
                 let max_chars = (window_tokens as usize).saturating_mul(2).max(4_000);
@@ -1059,7 +1071,7 @@ async fn run_turn_inner(ctx: TurnInnerContext<'_>) -> Result<(), String> {
                 } else {
                     None
                 };
-                emit_context_usage_event(app, &input.session_id, window_tokens, false, now_ms);
+                emit_context_usage_event(app, &input.session_id, turn_id, window_tokens, false, now_ms);
                 if compacted {
                     emit_chunk(
                         app,
@@ -2077,5 +2089,38 @@ mod tests {
         assert!(!should_auto_compact(95_000, window, 8, false));
         assert!(!should_auto_compact(95_000, window, 12, true));
         assert!(!should_auto_compact(95_000, 0, 12, false));
+    }
+
+    #[tokio::test]
+    async fn turn_lease_drop_clears_steering_without_clobbering_successor() {
+        let coord = TurnCoordinator::new();
+        let lease1 = coord
+            .admit_turn("sess-drop", "t1", CancellationToken::new(), 50)
+            .await
+            .unwrap();
+        let stale_notify = Arc::clone(&lease1.notify);
+        assert!(coord.enqueue_steer("sess-drop", "stale".to_string()).await);
+
+        drop(lease1);
+        assert!(coord.drain_steer("sess-drop").await.is_empty());
+
+        let lease2 = coord
+            .admit_turn("sess-drop", "t2", CancellationToken::new(), 50)
+            .await
+            .unwrap();
+        assert!(coord.enqueue_steer("sess-drop", "fresh".to_string()).await);
+        {
+            let mut guard = coord.state.lock().await;
+            release_slot(&mut guard, "sess-drop", &stale_notify);
+        }
+        assert!(coord
+            .admit_turn("sess-drop", "t3", CancellationToken::new(), 10)
+            .await
+            .is_err());
+        assert_eq!(
+            coord.drain_steer("sess-drop").await,
+            vec!["fresh".to_string()]
+        );
+        lease2.release().await;
     }
 }
