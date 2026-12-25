@@ -15,7 +15,6 @@ import { MessageList } from './Chat/MessageList';
 import { WelcomeView } from './Chat/WelcomeView';
 import { OverviewPanel } from './Workspace/OverviewPanel';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import { useCssPresence } from '../hooks/useCssPresence';
 
 import { ChatInput } from './Chat/ChatInput';
 import { useChatStore } from '../store/useChatStore';
@@ -624,7 +623,6 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({
     }, [embedded]);
 
     const effectiveWorkspaceOpen = embedded ? Boolean(externalWorkspaceOpen) : isWorkspaceOpen;
-    const overviewPresence = useCssPresence(effectiveWorkspaceOpen, 220);
     const handleCloseWorkspacePanel = useCallback(() => {
         if (embedded) onExternalWorkspaceClose?.();
         else {
@@ -765,10 +763,9 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({
             </div>
 
         </div>
-        {overviewPresence.mounted && activeChatId && (
+        {effectiveWorkspaceOpen && activeChatId && (
             <OverviewPanel
                 sessionId={activeChatId}
-                exiting={overviewPresence.exiting}
                 onClose={handleCloseWorkspacePanel}
             />
         )}

@@ -547,7 +547,7 @@ export const OverviewTerminalView: React.FC<OverviewTerminalViewProps> = ({
     : activeFolderLabel;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col anim-tab-panel bg-[var(--color-bg-primary)]">
+    <div className="flex-1 min-h-0 flex flex-col bg-[var(--color-bg-primary)]">
       {/* Process Header */}
       <div className="shrink-0 flex items-center justify-between gap-2 px-3 h-9 border-b border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)]/30">
         <div className="flex items-center gap-2 min-w-0 flex-1">

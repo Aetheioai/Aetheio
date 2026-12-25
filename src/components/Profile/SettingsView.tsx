@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion } from 'motion/react';
 import { X } from 'lucide-react';
 import type { UserProfile } from '../../types';
-import { useCssPresence } from '../../hooks/useCssPresence';
 import { useTranslation } from '../../lib/translations';
 import { APP_VERSION } from '../../data/changelog';
 import { AetheioLogo } from '../icons';
@@ -63,9 +61,7 @@ const SETTINGS_NAV: { key: SettingsTab; label: string }[] = [
   { key: 'data', label: 'Data & privacy' },
 ];
 
-const TAB_ORDER = SETTINGS_NAV.map((entry) => entry.key);
-
-// Hover state lives per-row so pointer movement doesn't re-render every tab's motion tree.
+// Hover state lives per-row so pointer movement doesn't re-render every tab's tree.
 const SettingsNavRow: React.FC<{
   tab: SettingsTab;
   label: string;
@@ -92,18 +88,10 @@ const SettingsNavRow: React.FC<{
       )}
     >
       {isActive && (
-        <motion.span
-          layoutId="active-settings-pill"
-          transition={{ type: 'spring', stiffness: 450, damping: 34, mass: 0.85 }}
-          className="absolute inset-0 rounded-lg bg-[var(--st-active)]"
-        />
+        <span className="absolute inset-0 rounded-lg bg-[var(--st-active)]" />
       )}
       {isActive && (
-        <motion.span
-          layoutId="active-settings-bar"
-          transition={{ type: 'spring', stiffness: 480, damping: 34, mass: 0.8 }}
-          className="absolute bottom-2 left-0 top-2 w-[2.5px] rounded-full bg-[var(--st-ink)]"
-        />
+        <span className="absolute bottom-2 left-0 top-2 w-[2.5px] rounded-full bg-[var(--st-ink)]" />
       )}
       <span className="relative z-10 flex items-center gap-2.5">
         <Icon active={hovered || isActive} />
@@ -176,17 +164,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>(
     () => normalizeSettingsTab(initialTab) ?? 'general'
   );
-  const [direction, setDirection] = useState(1);
 
   const selectSettingsTab = (next: SettingsTab) => {
     if (next === activeSettingsTab) return;
-    const nextIndex = TAB_ORDER.indexOf(next);
-    setDirection(nextIndex >= TAB_ORDER.indexOf(activeSettingsTab) ? 1 : -1);
     setActiveSettingsTab(next);
   };
-
-  // Hold the panel mounted through its close so the sheet/dialog can animate out.
-  const settingsPresence = useCssPresence(isOpen, 200);
 
   // Each area is its own page, so a new one starts at the top rather than
   // inheriting the scroll offset of the area it replaced.
@@ -233,7 +215,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen]);
 
-  if (!settingsPresence.mounted) return null;
+  if (!isOpen) return null;
 
   const tab = (() => {
     switch (activeSettingsTab) {
@@ -267,22 +249,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="settings-screen fixed inset-0 z-[500] flex items-center justify-center md:p-4 p-0">
-      <div
-        onClick={onClose}
-        className={cn(
-          'absolute inset-0 bg-black/75 hidden md:block',
-          settingsPresence.exiting ? 'anim-backdrop-out' : 'anim-fade-in'
-        )}
-      />
+      <div onClick={onClose} className="absolute inset-0 bg-black/75 hidden md:block" />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('settings.title')}
-        className={cn(
-          'relative z-50 flex h-[100dvh] w-full flex-col overflow-hidden border-0 bg-[var(--st-ground)] lg:h-[86vh] lg:max-h-[820px] lg:max-w-[1180px] lg:flex-row lg:rounded-2xl lg:border lg:border-[var(--st-border)]',
-          settingsPresence.exiting ? 'settings-panel-out' : 'settings-panel-in'
-        )}
+        className="relative z-50 flex h-[100dvh] w-full flex-col overflow-hidden border-0 bg-[var(--st-ground)] lg:h-[86vh] lg:max-h-[820px] lg:max-w-[1180px] lg:flex-row lg:rounded-2xl lg:border lg:border-[var(--st-border)]"
       >
         <header className="flex h-[calc(3rem+env(safe-area-inset-top))] shrink-0 items-center justify-between border-b border-[var(--st-border)] px-4 pt-safe lg:hidden">
           <span className="flex items-center gap-2">
@@ -331,18 +304,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ref={canvasRef}
           className="custom-scrollbar relative h-full flex-1 overflow-y-auto px-5 py-6 pb-[calc(2.5rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-8"
         >
-          {/* Only the incoming page animates. Animating both panels at once
-              (or scaling the whole page) doubled the work per switch and is
-              what made the pane feel heavy. */}
-          <motion.div
-            key={activeSettingsTab}
-            initial={{ opacity: 0, y: direction >= 0 ? 14 : -14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="mx-auto w-full max-w-[780px]"
-          >
-            {tab}
-          </motion.div>
+          <div className="mx-auto w-full max-w-[780px]">{tab}</div>
         </div>
       </div>
     </div>

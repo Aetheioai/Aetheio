@@ -66,7 +66,6 @@ import {
 
 interface OverviewPanelProps {
   sessionId: string;
-  exiting?: boolean;
   onClose: () => void;
 }
 
@@ -135,7 +134,6 @@ function TabIcon({ tab }: { tab: OverviewTab }) {
 
 export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   sessionId,
-  exiting = false,
   onClose,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -145,7 +143,6 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   const [quickQuery, setQuickQuery] = useState('');
   const [quickActiveIdx, setQuickActiveIdx] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [panelEntered, setPanelEntered] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
   const [tabMenu, setTabMenu] = useState<TabContextMenuState | null>(null);
@@ -902,48 +899,26 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
         '--workspace-panel-width': `${numericPanelWidth}px`,
       } as React.CSSProperties);
   const panelInnerStyle = isMobile || isFullscreen ? undefined : { width: numericPanelWidth };
-  const panelMotionClass = isFullscreen
-    ? ''
-    : isMobile
-      ? exiting
-        ? 'anim-workspace-sheet-out pointer-events-none'
-        : panelEntered
-          ? ''
-          : 'anim-workspace-sheet-in'
-      : exiting
-        ? 'anim-workspace-panel-out pointer-events-none'
-        : panelEntered
-          ? ''
-          : 'anim-workspace-panel-in';
-
-  const handlePanelAnimationEnd = (event: React.AnimationEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget || exiting) return;
-    setPanelEntered(true);
-  };
 
   if (!sessionId) {
     return (
       <aside
-        className={cn(
-          'fixed inset-0 z-[70] flex flex-col bg-[var(--color-bg-primary)] md:relative md:inset-auto md:z-auto md:shrink-0 md:border-l md:border-[var(--color-border-subtle)]',
-          panelMotionClass
-        )}
+        className="fixed inset-0 z-[70] flex flex-col bg-[var(--color-bg-primary)] md:relative md:inset-auto md:z-auto md:shrink-0 md:border-l md:border-[var(--color-border-subtle)]"
         style={panelStyle}
-        onAnimationEnd={handlePanelAnimationEnd}
         aria-label="Overview panel"
       >
         <div
           className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden"
           style={panelInnerStyle}
         >
-          <div className="h-[calc(2.75rem+env(safe-area-inset-top,0px))] sm:h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
-            <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">Overview</span>
+          <div className="h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
+            <span className="text-[13px] font-medium text-[var(--color-text-secondary)]">Overview</span>
             <button
               type="button"
               onClick={onClose}
               title="Close Overview"
               aria-label="Close Overview"
-              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
             >
               <X size={14} strokeWidth={1.8} />
             </button>
@@ -962,15 +937,12 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
   return (
     <>
       <aside
-        className={cn(
+        className={
           isFullscreen
             ? 'fixed inset-0 z-[9990] flex flex-col bg-[var(--color-bg-primary)]'
-            : 'fixed inset-0 z-[70] flex flex-col bg-[var(--color-bg-primary)] md:relative md:inset-auto md:z-auto md:shrink-0 md:border-l md:border-[var(--color-border-subtle)]',
-          !isFullscreen && !isResizing && 'md:transition-[width] md:duration-150 md:ease-out',
-          !isFullscreen && panelMotionClass
-        )}
+            : 'fixed inset-0 z-[70] flex flex-col bg-[var(--color-bg-primary)] md:relative md:inset-auto md:z-auto md:shrink-0 md:border-l md:border-[var(--color-border-subtle)]'
+        }
         style={panelStyle}
-        onAnimationEnd={handlePanelAnimationEnd}
         onKeyDown={handlePanelKeyDown}
         aria-label="Overview panel"
       >
@@ -996,7 +968,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
           >
             <span
               className={cn(
-                'w-[2px] rounded-full transition-all duration-150',
+                'w-[2px] rounded-full',
                 isResizing
                   ? 'h-full bg-[var(--color-brand-primary)]/75'
                   : 'h-10 bg-transparent group-hover:h-16 group-hover:bg-[var(--color-brand-primary)]/60 group-focus-visible:h-16 group-focus-visible:bg-[var(--color-brand-primary)]'
@@ -1010,14 +982,14 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
           style={panelInnerStyle}
         >
         {/* Top Bar: Folder context + panel actions */}
-        <div className="h-[calc(2.75rem+env(safe-area-inset-top,0px))] sm:h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
+        <div className="h-11 pt-safe shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[var(--color-border-subtle)]">
           <div className="min-w-0 flex items-center gap-2" title={activeFolderTooltip}>
-            <span className="text-[12px] font-medium text-[var(--color-text-primary)] truncate">
+            <span className="text-[13px] font-medium text-[var(--color-text-primary)] truncate">
               {activeFolderLabel}
             </span>
             {gitBranch && (
               <span
-                className="min-w-0 max-w-[120px] inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--color-text-tertiary)] truncate"
+                className="min-w-0 max-w-[120px] inline-flex items-center gap-1 text-[11px] font-mono text-[var(--color-text-tertiary)] truncate"
                 title={`Branch: ${gitBranch}`}
               >
                 <GitBranch size={10.5} strokeWidth={1.8} className="shrink-0" />
@@ -1041,7 +1013,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                 onClick={() => handleRevealInExplorer('')}
                 title="Open folder in File Explorer"
                 aria-label="Open folder in File Explorer"
-                className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
               >
                 <ExternalLink size={13} strokeWidth={1.8} />
               </button>
@@ -1051,7 +1023,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               onClick={reloadWorkspace}
               title="Refresh workspace"
               aria-label="Refresh workspace"
-              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
             >
               <RefreshCw size={13} strokeWidth={1.8} className={cn(isLoading && 'animate-spin')} />
             </button>
@@ -1060,7 +1032,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               onClick={() => setIsFullscreen((v) => !v)}
               title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
               aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
             >
               {isFullscreen ? <Minimize2 size={13} strokeWidth={1.8} /> : <Maximize2 size={13} strokeWidth={1.8} />}
             </button>
@@ -1072,7 +1044,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               }}
               title="Close Overview (Ctrl+Alt+O)"
               aria-label="Close Overview"
-              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+              className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
             >
               <X size={14} strokeWidth={1.8} />
             </button>
@@ -1099,7 +1071,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
             aria-label="Overview tabs"
             onScroll={updateTabOverflow}
             onWheel={handleTabStripWheel}
-            className="flex items-center gap-1 px-2.5 h-10 overflow-x-auto no-scrollbar scroll-smooth"
+            className="flex items-center gap-0.5 px-2 h-9 overflow-x-auto no-scrollbar"
           >
             {tabs.map((tab, index) => {
               const isActive = tab.id === activeTab.id;
@@ -1130,10 +1102,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                     }}
                     title={tabTooltip}
                     className={cn(
-                      'group relative flex items-center gap-1.5 h-7 rounded-lg px-2.5 text-[11.5px] shrink-0 max-w-[165px] cursor-pointer select-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-brand-primary)]',
+                      'group relative flex items-center gap-1.5 h-7 rounded-md px-2 text-[12px] shrink-0 max-w-[165px] cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-brand-primary)]',
                       isActive
                         ? 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] font-medium'
-                        : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/45',
+                        : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/50',
                       isMissing && 'opacity-65'
                     )}
                   >
@@ -1153,7 +1125,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                         }}
                         aria-label={`Close ${tab.title}`}
                         className={cn(
-                          'w-4 h-4 -mr-0.5 rounded flex items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-opacity shrink-0',
+                          'w-4 h-4 -mr-0.5 rounded flex items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer shrink-0',
                           isActive
                             ? 'opacity-85 hover:opacity-100'
                             : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
@@ -1177,7 +1149,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
               title="Quick open file or view (Ctrl+P)"
               aria-label="Quick open file or view"
               className={cn(
-                'w-6 h-6 ml-1 rounded-md flex items-center justify-center cursor-pointer shrink-0 transition-colors',
+                'w-6 h-6 ml-1 rounded-md flex items-center justify-center cursor-pointer shrink-0',
                 quickOpen
                   ? 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)]'
                   : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]'
@@ -1255,7 +1227,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                             setQuickOpen(false);
                           }}
                           className={cn(
-                            'w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] cursor-pointer transition-colors',
+                            'w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] cursor-pointer',
                             idx === quickActiveIdx
                               ? 'bg-[var(--color-bg-hover)] text-[var(--color-text-primary)]'
                               : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]/70'
@@ -1367,7 +1339,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                   handleCloseTab(tabMenu.tab);
                   setTabMenu(null);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
               >
                 <X size={12.5} className="text-[var(--color-text-tertiary)] shrink-0" />
                 <span>Close</span>
@@ -1381,7 +1353,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                   handleCloseOtherTabs(tabMenu.tab.id);
                   setTabMenu(null);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
               >
                 <span className="w-[12.5px] shrink-0" aria-hidden="true" />
                 <span>Close others</span>
@@ -1395,7 +1367,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                   handleCloseAllTabs();
                   setTabMenu(null);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
               >
                 <span className="w-[12.5px] shrink-0" aria-hidden="true" />
                 <span>Close all</span>
@@ -1411,7 +1383,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                     void handleCopyPath(tabMenu.tab.path!);
                     setTabMenu(null);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
                 >
                   <Copy size={12.5} className="text-[var(--color-text-tertiary)] shrink-0" />
                   <span>Copy path</span>
@@ -1424,7 +1396,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                       handleRevealInExplorer(tabMenu.tab.path);
                       setTabMenu(null);
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
                   >
                     <ExternalLink size={12.5} className="text-[var(--color-text-tertiary)] shrink-0" />
                     <span>Reveal in Explorer</span>
@@ -1486,7 +1458,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
           )}
 
           {activeTab.kind === 'files' && (
-            <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
+            <div className="flex-1 min-h-0 flex flex-col">
               {isLoading && files.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center gap-2 px-6 text-[11.5px] text-[var(--color-text-tertiary)]">
                   <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -1545,7 +1517,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = React.memo(({
                         }
                         title={treeExpandSignal.expanded ? 'Collapse all folders' : 'Expand all folders'}
                         aria-label={treeExpandSignal.expanded ? 'Collapse all folders' : 'Expand all folders'}
-                        className="w-7 h-7 shrink-0 rounded-lg border border-[var(--color-border-subtle)] flex items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer transition-colors"
+                        className="w-7 h-7 shrink-0 rounded-lg border border-[var(--color-border-subtle)] flex items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)] cursor-pointer"
                       >
                         {treeExpandSignal.expanded ? (
                           <ChevronsDownUp size={12.5} strokeWidth={1.8} />

@@ -474,7 +474,7 @@ export const UnifiedFileViewer: React.FC<UnifiedFileViewerProps> = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
+    <div className="flex-1 min-h-0 flex flex-col">
       {/* Unified File Toolbar */}
       <div className="shrink-0 flex items-center gap-1.5 px-2.5 h-9 border-b border-[var(--color-border-subtle)]">
         <div className="relative flex-1 min-w-0 flex items-center gap-1" ref={pathMenuRef}>
@@ -1061,7 +1061,7 @@ export const UnifiedInlineArtifactViewer: React.FC<{
 
   if (isImageData && artifact.dataUrl) {
     return (
-      <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
+      <div className="flex-1 min-h-0 flex flex-col">
         <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--color-border-subtle)]">
           <span className="text-[11.5px] font-medium text-[var(--color-text-primary)] truncate">
             {artifact.title}
@@ -1100,7 +1100,7 @@ export const UnifiedInlineArtifactViewer: React.FC<{
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
+    <div className="flex-1 min-h-0 flex flex-col">
       <div className="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[var(--color-border-subtle)]">
         <span className="flex-1 min-w-0 truncate text-[11.5px] font-medium text-[var(--color-text-primary)]">
           {artifact.title}
@@ -1285,7 +1285,7 @@ export const UnifiedLivePreviewViewer: React.FC<{
   const safeUrl = isHttpPreviewUrl(url);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
+    <div className="flex-1 min-h-0 flex flex-col">
       <div className="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[var(--color-border-subtle)]">
         <Globe size={12} className="text-[var(--color-text-tertiary)] shrink-0" />
         <span className="flex-1 min-w-0 truncate font-mono text-[11px] text-[var(--color-text-secondary)]">

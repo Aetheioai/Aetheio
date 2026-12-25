@@ -118,7 +118,7 @@ export const OverviewLauncherView: React.FC<OverviewLauncherViewProps> = memo(({
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-3.5 py-3.5 anim-tab-panel">
+    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-3.5 py-3.5">
       <form onSubmit={handleSubmit} className="relative">
         <Search
           size={13.5}

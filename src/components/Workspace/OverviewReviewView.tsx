@@ -449,7 +449,7 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
 
   if (changes.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center px-8 text-center anim-tab-panel">
+      <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
         <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[var(--color-bg-secondary)] mb-3">
           <FileDiff size={17} strokeWidth={1.6} className="text-[var(--color-text-tertiary)]" />
         </div>
@@ -473,7 +473,7 @@ export const OverviewReviewView: React.FC<OverviewReviewViewProps> = memo(({
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col anim-tab-panel">
+    <div className="flex-1 min-h-0 flex flex-col">
       <div className="shrink-0 flex flex-col gap-2 px-3 py-2 border-b border-[var(--color-border-subtle)]">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 text-[11px] min-w-0">
